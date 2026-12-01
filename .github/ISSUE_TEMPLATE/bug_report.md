@@ -19,3 +19,4 @@ The smallest code that shows it, and the command you ran. For a wrong or missing
 **`rintel stats` output** (shows how much of the code was resolved)
 
 Please do not paste secrets or private source code. To report a security problem, see SECURITY.md.
+To fix it yourself, see CONTRIBUTING.md.

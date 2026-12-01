@@ -8,18 +8,18 @@ TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala) works
 
 ## 1. Install and check the machine
 
+Take the archive for your system from the [releases page](https://github.com/spro1/rintel-code/releases/latest)
+and put `rintel` on your `PATH` ([Install](install.md) has the commands for each system), or with Go:
+`go install github.com/spro1/rintel-code/cmd/rintel@latest`. Then:
+
 ```sh
-go install github.com/spro1/rintel-code/cmd/rintel@latest
 rintel doctor
 ```
 
 `rintel doctor` lists which languages can be analyzed here and prints the install command for anything missing. In
-short: Java needs a JDK, Go the Go toolchain, Python `python3`, and TypeScript, JavaScript and the eight languages read
-from syntax (Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala) need Node.js. A language without its toolchain is skipped,
-the rest still works. The full list, with the optional extras, is under
-[Requirements](https://github.com/spro1/rintel-code#requirements).
-
-If the shell cannot find `rintel`, add `$(go env GOPATH)/bin` to your `PATH`.
+short: Node.js is all rintel needs. With it every language is analyzed; Java, Go and Python without their toolchain
+are read from syntax. A JDK, the Go toolchain, `python3` or a .NET SDK makes that language's analysis deeper.
+[Install](install.md) goes through each language.
 
 ## 2. Look at how much rintel can see
 

@@ -71,32 +71,37 @@ OwnerRepository.findById(Integer)                    owner/OwnerRepository.java:
 
 ## Install
 
+Download the archive for your system (macOS, Linux, Windows; amd64 or arm64) from the
+[releases page](https://github.com/spro1/rintel-code/releases/latest) and put `rintel` on your `PATH`, for example:
+
 ```sh
-go install github.com/spro1/rintel-code/cmd/rintel@latest
+curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_darwin_arm64.tar.gz | tar xz
+sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 ```
 
-This puts `rintel` in `$(go env GOPATH)/bin`; make sure that directory is on your `PATH`.
-To build from source (Go 1.27.4 or newer): `git clone https://github.com/spro1/rintel-code && cd rintel && make build`.
+With Go 1.27.4+: `go install github.com/spro1/rintel-code/cmd/rintel@latest`. From source:
+`git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
+[docs/install.md](docs/install.md) has every system, checksum verification, and the setup of each language.
 
 ## Requirements
 
-rintel is a single binary. What else it needs depends on the languages in the repository, and `rintel doctor` checks
-this machine and prints the install command for anything missing.
+rintel is a single binary, and **Node.js 18+ is the only other requirement**: with it every supported language is
+analyzed, the ones below without their toolchain from syntax. A language's toolchain makes its analysis deeper.
+`rintel doctor` checks this machine and prints the install command for anything missing;
+[docs/install.md](docs/install.md) is the guide per language.
 
 | To | You need |
 |---|---|
-| Install with `go install` | Go 1.27.4+ (until release binaries are published) |
-| Analyze Java | a JDK 17+ with `javac` |
-| Analyze Go | the Go toolchain |
-| Analyze TypeScript, JavaScript, Vue | Node.js 18+ |
-| Analyze Python | `python3` 3.8+ |
-| Analyze Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ |
-| *Optional:* Kotlin at compiler level | a JDK, and any Kotlin project built once with Gradle or Maven (that caches the compiler) |
-| *Optional:* C# at compiler level | a .NET SDK |
+| Analyze any supported language | Node.js 18+ |
+| *Deeper:* Java at compiler level | a JDK 17+ with `javac` (without it: read from syntax) |
+| *Deeper:* Go at compiler level | the Go toolchain (without it: read from syntax) |
+| *Deeper:* Python with its own parser | `python3` 3.8+ (without it: read from syntax) |
+| *Deeper:* Kotlin at compiler level | a JDK, and any Kotlin project built once with Gradle or Maven (that caches the compiler) |
+| *Deeper:* C# at compiler level | a .NET SDK |
 | *Optional:* library calls resolved (Java, Kotlin, C#) | the project built or restored once, so its libraries are in the Gradle, Maven or NuGet cache |
 | *Optional:* `check --vulns` | network access to osv.dev |
 
-In practice: **Node.js plus the toolchain of the language you work in.** A machine that already builds the project
+In practice: **Node.js, plus the toolchain of the language you work in for the deepest analysis.** A machine that already builds the project
 usually has everything. Nothing else is involved: no server, database, IDE or account. rintel downloads nothing
 (except the `--vulns` lookup) and never runs the repository's build or code.
 
@@ -113,11 +118,11 @@ $ rintel doctor
 ok   javac  /usr/bin/javac
 ok   Java analysis ready (adapter compiled)
 --   go     not found on PATH
---   Go analysis unavailable: needs the Go toolchain (its standard library sources are read)
+--   Go at compiler level unavailable: needs the Go toolchain (its standard library sources are read)
      install: brew install go
+     meanwhile Go files are read from syntax (Node.js): declarations, metrics and most calls
 ...
-Ready:     Java; TypeScript/JavaScript/Vue; Python; Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala
-Not ready: Go
+Ready:     Java; Go (syntax only); TypeScript/JavaScript/Vue; Python; Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala
 ```
 
 ## Quick start
@@ -350,7 +355,10 @@ Every response carries a `scan` block. When `scan.stale` is true the working tre
 | C# | Node.js 18+; for compiler-level calls also a .NET SDK (Roslyn ships in it) | what the last restore resolved (`obj/project.assets.json`), else the NuGet cache by the `.csproj` versions |
 | Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | nothing: read from syntax, with a bundled tree-sitter |
 
-A repository may mix languages. A language whose toolchain is missing is skipped with a warning.
+A repository may mix languages. Java, Go or Python whose toolchain is missing is read from syntax like the languages
+below, with a warning saying so; without Node.js as well, it is skipped. The symbol IDs are the same either way. Read
+without a JDK, spring-petclinic still resolves 100% of its calls and shows all 17 endpoints; rintel's own code (Go,
+Java, Python, JavaScript) resolves 83.8% with no toolchain but Node.js against 84.4% with all of them.
 
 The first four languages are resolved by their own compilers, so a call's target is known from its types. So is
 Kotlin when its compiler is in the local Gradle or Maven cache, which building any Kotlin project once puts there:
@@ -559,6 +567,7 @@ against the previous binary so no output changed, moved the grade like this:
 | Untested code tested, rules made more precise | 0.1% | S | 3.4 hours | 40 |
 | Eight languages added through tree-sitter | 0.3% | S | 1.9 days | – |
 | Kotlin and C# at compiler level | 0.6% | S | 5.1 days | – |
+| Java, Go and Python readable from syntax | 0.7% | S | 6.1 days | – |
 
 The last step was not only refactoring. The `untested-class` notes it raised led to a test that calls every MCP tool
 and to unit tests for each adapter in its own language, and to two rule changes: a class counts as tested when a test
@@ -580,8 +589,12 @@ as the Java adapter was before it was split: they are the next to split.
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md); to report a vulnerability, see
-[SECURITY.md](SECURITY.md).
+Issues and pull requests are welcome, from a wrong caller reported with a small example to a new language (mostly
+one module describing its grammar). [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, what a change must keep true,
+adding a language and how pull requests are merged. Good starting points are labelled
+[`good first issue`](https://github.com/spro1/rintel-code/labels/good%20first%20issue); questions go to
+[Discussions](https://github.com/spro1/rintel-code/discussions); vulnerabilities are reported privately as
+[SECURITY.md](SECURITY.md) explains.
 
 ```sh
 make test     # go vet + go test

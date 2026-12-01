@@ -20,6 +20,15 @@ may change behavior.
 - C# at compiler level: with a .NET SDK installed, Roslyn (from the SDK) resolves C# calls and member uses against
   the framework's reference assemblies, ASP.NET's for web projects, and the packages of the last restore
   (`obj/project.assets.json`) or of the NuGet cache; unresolved `using`s are reported as missing libraries.
+- Java, Go and Python are read from syntax when their toolchain is missing (no JDK, Go or `python3`), instead of being
+  skipped: Node.js is now the only requirement. Symbol IDs are the ones the compiler adapters write (Lombok members,
+  records and Spring endpoints included), so results do not change shape when a toolchain is installed later; the
+  scan's warning and `rintel doctor` say which languages were read this way. Not covered from syntax: Java local
+  classes and Go HTTP handlers registered as function literals. spring-petclinic read without a JDK still resolves
+  100% of its calls and shows all 17 endpoints.
+- Release archives for macOS, Linux and Windows (amd64 and arm64) with SHA-256 sums, built by `make dist` and
+  published by a workflow on every `v*` tag: installing no longer needs Go.
+- An install guide per system and per language (`docs/install.md`, `docs/ko/install.md`).
 
 - Technical debt ratio and grade (S/A/B/C/D) for the whole repository, from methods and classes over the limits,
   packages depending on each other both ways and the other findings: the last line of `rintel check`, `debt` in its

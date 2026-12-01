@@ -27,7 +27,7 @@ code { background: var(--code); padding: 1px 5px; } pre code { background: none;
 img.shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
 figure { margin: 0; } figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
 table { border-collapse: collapse; width: 100%; font-size: 15px; } th, td { text-align: left; padding: 9px 12px; border: 1px solid var(--line); vertical-align: top; }
-th { background: var(--alt); font-weight: 600; } td code { white-space: nowrap; }
+th { background: var(--alt); font-weight: 600; } td code { white-space: nowrap; } .install td code { white-space: normal; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 22px 40px; }
 .grid h3 { font-size: 17px; margin: 0 0 4px; } .grid p { margin: 0; color: var(--muted); }
@@ -41,6 +41,8 @@ footer { border-top: 1px solid var(--line); margin-top: 80px; color: var(--muted
   <nav>
     <a href="demo/petclinic.html">보고서 직접 보기</a>
     <a href="demo/rintel.html">자기 분석</a>
+    <a href="#install">설치</a>
+    <a href="#contribute">기여하기</a>
     <a href="https://github.com/spro1/rintel-code/tree/main/docs#readme">가이드</a>
     <a href="https://github.com/spro1/rintel-code">GitHub</a>
     <a href="index.html">English</a>
@@ -49,7 +51,8 @@ footer { border-top: 1px solid var(--line); margin-top: 80px; color: var(--muted
 <main class="wrap">
   <h1>푸시하기 전에, 내 변경이 어디에 닿는지 확인하세요.</h1>
   <p class="lead">rintel은 저장소를 한 번 읽고, 텍스트 검색으로는 틀리기 쉬운 질문에 답합니다. 누가 이걸 호출하는지, 바꾸면 무엇이 깨지는지, 어떤 테스트가 덮고 있는지, 무엇이 위험한지. 로컬에서만 돌고, 읽는 코드를 실행하지 않습니다.</p>
-  <pre><code>go install github.com/spro1/rintel-code/cmd/rintel@latest
+  <pre><code>curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_darwin_arm64.tar.gz | tar xz
+sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 cd your-repository
 rintel report --open</code></pre>
   <div class="actions">
@@ -89,6 +92,7 @@ rintel report --open</code></pre>
     <tr><td>테스트 추가, 룰 정밀화</td><td>0.1%</td><td>S</td><td>3.4시간</td></tr>
     <tr><td>tree-sitter로 8개 언어 추가</td><td>0.3%</td><td>S</td><td>1.9일</td></tr>
     <tr><td>Kotlin·C# 컴파일러 수준 해석</td><td>0.6%</td><td>S</td><td>5.1일</td></tr>
+    <tr><td>Java, Go, Python을 구문으로도 읽기</td><td>0.7%</td><td>S</td><td>6.1일</td></tr>
   </table></div>
   <p style="margin-top:12px"><a href="demo/rintel.html">rintel 자기 분석 보고서 열기</a></p>
 
@@ -117,25 +121,41 @@ Tests that reach the change (13)
   <ul class="plain"><li><code>rintel</code>: 누가 호출하나, 어디서 쓰이나, 지워도 되나</li><li><code>/rintel:impact</code>: 변경이 미치는 범위와 돌릴 테스트</li><li><code>/rintel:security</code>: 발견 항목을 코드와 대조해 판정하는 보안 검토</li><li>MCP를 지원하는 다른 에이전트도 쓸 수 있습니다: <code>rintel mcp</code></li></ul>
 
   <h2>가이드</h2>
-  <ul class="plain"><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/getting-started.md">시작하기</a>: 설치, 첫 스캔, 첫 답</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/code-review.md">변경 검토</a>: 영향 범위, 돌릴 테스트, 안전한 삭제</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/ci.md">CI에서 쓰기</a>: 품질·보안 게이트, SARIF</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/claude-code.md">Claude Code에서 쓰기</a>: 플러그인, 스킬, MCP 서버</li></ul>
+  <ul class="plain"><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/install.md">설치</a>: 시스템별, 언어별</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/getting-started.md">시작하기</a>: 설치, 첫 스캔, 첫 답</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/code-review.md">변경 검토</a>: 영향 범위, 돌릴 테스트, 안전한 삭제</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/ci.md">CI에서 쓰기</a>: 품질·보안 게이트, SARIF</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/claude-code.md">Claude Code에서 쓰기</a>: 플러그인, 스킬, MCP 서버</li></ul>
 
-  <h2>지원 언어</h2>
-  <p>Java(Spring, Lombok), Go, TypeScript·JavaScript(React, Vue), Python은 각 언어의 도구로 해석합니다: JDK, Go 툴체인, Node.js와 내장 TypeScript 컴파일러, python3.</p>
-  <p>Kotlin과 C#은 PC에 컴파일러가 있으면 컴파일러로 해석합니다. Kotlin은 Gradle·Maven 캐시의 Kotlin 컴파일러(Kotlin 프로젝트를 한 번 빌드하면 생김), C#은 설치된 .NET SDK의 Roslyn을 씁니다. 컴파일러가 없을 때와 Rust, Ruby, PHP, C, C++, Scala는 내장 tree-sitter로 구문을 읽습니다. 이름은 선언, import, 선언된 타입으로 해석하고, 타입 검사기만 확정할 수 있는 호출은 추정으로 표시합니다. 오픈소스 프로젝트 8개에서 저장소 안 호출의 95.6~100%가 해석됐습니다. <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#지원-언어">README의 표</a>를 참고하세요.</p>
-
-  <h2>필요한 것</h2>
-  <p>Node.js와 작업하는 언어의 도구면 됩니다. 서버, 데이터베이스, IDE, 계정은 필요 없고, 아무것도 내려받거나 저장소의 코드를 실행하지 않습니다.</p>
+  <h2 id="languages">지원 언어</h2>
+  <p>열두 언어를 지원합니다. 각 언어는 PC가 허락하는 가장 깊은 수준으로 읽습니다. 툴체인이 있으면 그 언어의 컴파일러로, 없으면 내장 tree-sitter로 구문을 읽습니다. 구문으로 읽을 때는 이름을 선언, import, 선언된 타입으로 해석하고, 타입 검사기만 확정할 수 있는 것은 추정으로 표시합니다.</p>
   <div class="scroll"><table>
-    <tr><th>언어</th><th>필요한 것</th><th>선택 (더 정확하게)</th></tr>
-    <tr><td>Java</td><td>JDK 17 이상</td><td>프로젝트를 한 번 빌드 (라이브러리가 Gradle·Maven 캐시에)</td></tr>
-    <tr><td>Go</td><td>Go 툴체인</td><td></td></tr>
-    <tr><td>TypeScript, JavaScript, Vue</td><td>Node.js 18 이상</td><td><code>npm install</code> 완료 (<code>node_modules</code>의 타입)</td></tr>
-    <tr><td>Python</td><td>python3 3.8 이상</td><td></td></tr>
-    <tr><td>Kotlin</td><td>Node.js 18 이상</td><td>JDK와 한 번 빌드한 Kotlin 프로젝트: 컴파일러 수준 호출</td></tr>
-    <tr><td>C#</td><td>Node.js 18 이상</td><td>.NET SDK: 컴파일러 수준 호출, restore: 패키지 호출</td></tr>
-    <tr><td>Rust, Ruby, PHP, C, C++, Scala</td><td>Node.js 18 이상</td><td></td></tr>
+    <tr><th>언어</th><th>Node.js만 있을 때</th><th>툴체인이 있을 때</th><th>측정 (저장소 안 호출 해석률)</th></tr>
+    <tr><td>Java (Spring, Lombok)</td><td>구문</td><td>컴파일러 (JDK 17+)</td><td>spring-petclinic 100%, realworld 100%</td></tr>
+    <tr><td>Go</td><td>구문</td><td>컴파일러 (Go 툴체인)</td><td>client-go 98.7% (파일 2,453개)</td></tr>
+    <tr><td>TypeScript, JavaScript (React, Vue)</td><td colspan="2">컴파일러 (내장 TypeScript 5.9)</td><td></td></tr>
+    <tr><td>Python (FastAPI, Flask)</td><td>구문</td><td>Python 자체 파서 (python3)</td><td></td></tr>
+    <tr><td>Kotlin</td><td>구문</td><td>컴파일러 (Gradle·Maven 캐시의 Kotlin과 JDK)</td><td>spring-petclinic-kotlin 100%</td></tr>
+    <tr><td>C#</td><td>구문</td><td>컴파일러 (.NET SDK의 Roslyn)</td><td>eShopOnWeb 99.5%</td></tr>
+    <tr><td>Rust, Ruby, PHP, C, C++, Scala</td><td colspan="2">구문</td><td>ripgrep 95.6%, rails-realworld 100%, laravel-realworld 99.6%, jq 100%, leveldb 98.7%, gitbucket 96.7%</td></tr>
   </table></div>
-  <p style="margin-top:12px"><code>rintel doctor</code>가 PC를 점검하고 없는 것의 설치 명령을 알려 줍니다. <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#요구-사항">전체 요구 사항</a></p>
+  <p style="margin-top:12px">프로젝트별 추정 비율 등 자세한 내용은 <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#지원-언어">README</a>에 있습니다.</p>
+
+  <h2 id="install">설치</h2>
+  <p>실행 파일 하나와 Node.js 18 이상이면 됩니다. 서버, 데이터베이스, IDE, 계정은 필요 없고, 아무것도 내려받거나 저장소의 코드를 실행하지 않습니다. 언어의 툴체인이 있으면 분석이 더 깊어집니다.</p>
+  <div class="scroll"><table class="install">
+    <tr><th>시스템</th><th>rintel</th><th>Node.js</th></tr>
+    <tr><td>macOS</td><td><code>curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_darwin_arm64.tar.gz | tar xz</code> (인텔: <code>darwin_amd64</code>) 후 <code>rintel</code>을 PATH로 이동</td><td><code>brew install node</code></td></tr>
+    <tr><td>Linux</td><td><code>curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_linux_amd64.tar.gz | tar xz</code> (또는 <code>linux_arm64</code>)</td><td><code>sudo apt install nodejs</code></td></tr>
+    <tr><td>Windows</td><td><a href="https://github.com/spro1/rintel-code/releases/latest">rintel_windows_amd64.zip</a> 압축 해제 후 PATH에 추가</td><td><code>winget install OpenJS.NodeJS.LTS</code></td></tr>
+    <tr><td>Go로</td><td colspan="2"><code>go install github.com/spro1/rintel-code/cmd/rintel@latest</code></td></tr>
+  </table></div>
+  <p style="margin-top:12px">그다음 <code>rintel doctor</code>를 실행하면 이 PC에서 언어별로 어떻게 읽는지와 빠진 것의 설치 명령을 알려 줍니다. 체크섬, 모든 시스템, 언어별 툴체인은 <a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/install.md">설치 안내</a>에 있습니다.</p>
+
+  <h2 id="contribute">기여하기</h2>
+  <p>rintel은 Apache-2.0 오픈소스이고 기여를 환영합니다. 다섯 줄짜리 예제로 신고한 틀린 호출자부터 새 언어 하나까지 모두 기여입니다. 새 언어는 대부분 문법을 설명하는 파일 하나면 됩니다.</p>
+  <div class="grid">
+    <div><h3>틀린 것 신고</h3><p>빠진 호출자나 잘못된 진단을 보여 주는 가장 작은 코드와 함께 <a href="https://github.com/spro1/rintel-code/issues/new/choose">이슈를 열어 주세요</a>.</p></div>
+    <div><h3>할 일 고르기</h3><p><a href="https://github.com/spro1/rintel-code/labels/good%20first%20issue">good first issue</a>는 작고 독립적인 일, <a href="https://github.com/spro1/rintel-code/labels/help%20wanted">help wanted</a>는 더 큰 일입니다.</p></div>
+    <div><h3>언어 추가</h3><p>tree-sitter 문법, 모듈 하나, fixture, 테스트면 됩니다. <a href="https://github.com/spro1/rintel-code/blob/main/CONTRIBUTING.ko.md#언어-추가하기">기여 가이드</a>가 단계별로 안내합니다.</p></div>
+    <div><h3>질문과 제안</h3><p>질문과 아이디어는 <a href="https://github.com/spro1/rintel-code/discussions">Discussions</a>에, 보안 문제는 <a href="https://github.com/spro1/rintel-code/security/advisories/new">비공개로</a> 신고해 주세요.</p></div>
+  </div>
 </main>
 <footer><div class="wrap">Apache-2.0. 데모 보고서는 <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a>(Apache-2.0)을 분석한 것으로, 심볼 이름, 파일 경로, 그리고 문자열 값을 가린 메서드별 제어 흐름 문장을 담으며 소스 파일 자체는 없습니다.</div></footer>
 </body>

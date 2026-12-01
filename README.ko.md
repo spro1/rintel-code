@@ -70,33 +70,36 @@ OwnerRepository.findById(Integer)                    owner/OwnerRepository.java:
 
 ## 설치
 
+[릴리스 페이지](https://github.com/spro1/rintel-code/releases/latest)에서 자기 시스템(macOS, Linux, Windows / amd64, arm64)용
+압축 파일을 받아 `rintel`을 `PATH`에 둡니다. 예:
+
 ```sh
-go install github.com/spro1/rintel-code/cmd/rintel@latest
+curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_darwin_arm64.tar.gz | tar xz
+sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 ```
 
-`rintel`이 `$(go env GOPATH)/bin`에 설치됩니다. 이 경로가 `PATH`에 있어야 합니다.
-소스에서 빌드하려면(Go 1.27.4 이상) `git clone https://github.com/spro1/rintel-code && cd rintel && make build`를
-실행합니다.
+Go 1.27.4 이상이 있으면 `go install github.com/spro1/rintel-code/cmd/rintel@latest`, 소스에서는
+`git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
+시스템별 설치, 체크섬 확인, 언어별 준비는 [docs/ko/install.md](docs/ko/install.md)에 있습니다.
 
 ## 요구 사항
 
-rintel은 실행 파일 하나입니다. 그 밖에 필요한 것은 저장소의 언어에 따라 다르며, `rintel doctor`가 이 PC를 점검하고 없는 것의
-설치 명령을 알려 줍니다.
+rintel은 실행 파일 하나이고, **그 밖에 꼭 필요한 것은 Node.js 18 이상 하나**입니다. 그것만으로 지원 언어를 모두 분석하며,
+아래 언어는 툴체인이 없으면 구문으로 읽습니다. 언어의 툴체인이 있으면 분석이 깊어집니다. `rintel doctor`가 이 PC를 점검하고
+없는 것의 설치 명령을 알려 주며, 언어별 안내는 [docs/ko/install.md](docs/ko/install.md)에 있습니다.
 
 | 하려는 것 | 필요한 것 |
 |---|---|
-| `go install`로 설치 | Go 1.27.4 이상 (배포 바이너리가 나오기 전까지) |
-| Java 분석 | JDK 17 이상 (`javac` 포함) |
-| Go 분석 | Go 툴체인 |
-| TypeScript, JavaScript, Vue 분석 | Node.js 18 이상 |
-| Python 분석 | `python3` 3.8 이상 |
-| Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 분석 | Node.js 18 이상 |
-| *선택:* Kotlin 컴파일러 수준 분석 | JDK, 그리고 Gradle이나 Maven으로 한 번 빌드한 Kotlin 프로젝트 (컴파일러가 캐시에 생김) |
-| *선택:* C# 컴파일러 수준 분석 | .NET SDK |
+| 지원 언어 분석 | Node.js 18 이상 |
+| *더 깊게:* Java 컴파일러 수준 | JDK 17 이상, `javac` 포함 (없으면 구문으로 읽음) |
+| *더 깊게:* Go 컴파일러 수준 | Go 툴체인 (없으면 구문으로 읽음) |
+| *더 깊게:* Python 자체 파서 | `python3` 3.8 이상 (없으면 구문으로 읽음) |
+| *더 깊게:* Kotlin 컴파일러 수준 | JDK, 그리고 Gradle이나 Maven으로 한 번 빌드한 Kotlin 프로젝트 (컴파일러가 캐시에 생김) |
+| *더 깊게:* C# 컴파일러 수준 | .NET SDK |
 | *선택:* 라이브러리 호출 해석 (Java, Kotlin, C#) | 프로젝트를 한 번 빌드하거나 restore해서 라이브러리가 Gradle·Maven·NuGet 캐시에 있을 것 |
 | *선택:* `check --vulns` | osv.dev 접속 |
 
-정리하면 **Node.js와 작업하는 언어의 도구**면 됩니다. 이미 그 프로젝트를 빌드하는 PC라면 대개 다 갖춰져 있습니다. 그 밖에는
+정리하면 **Node.js**, 가장 깊은 분석을 원하면 **작업하는 언어의 도구**까지입니다. 이미 그 프로젝트를 빌드하는 PC라면 대개 다 갖춰져 있습니다. 그 밖에는
 필요 없습니다. 서버, 데이터베이스, IDE, 계정 모두 필요 없습니다. rintel은 아무것도 내려받지 않고(`--vulns` 조회 제외) 저장소의
 빌드나 코드를 실행하지 않습니다.
 
@@ -113,11 +116,11 @@ $ rintel doctor --lang ko
 ok   javac  /usr/bin/javac
 ok   Java 분석 가능 (어댑터 컴파일됨)
 --   go     PATH에 없습니다
---   Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)
+--   Go 컴파일러 수준 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)
      설치: brew install go
+     그동안 Go 파일은 구문으로 읽습니다 (Node.js): 선언, 지표, 대부분의 호출
 ...
-분석 가능: Java; TypeScript/JavaScript/Vue; Python; Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala
-분석 불가: Go
+분석 가능: Java; Go (구문만); TypeScript/JavaScript/Vue; Python; Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala
 ```
 
 ## 빠른 시작
@@ -342,7 +345,9 @@ claude mcp add rintel -- rintel mcp
 | C# | Node.js 18+. 컴파일러 수준 호출 해석에는 .NET SDK (Roslyn이 들어 있음) | 마지막 restore 결과(`obj/project.assets.json`), 없으면 `.csproj` 버전으로 NuGet 캐시 |
 | Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | 없음. 내장 tree-sitter로 구문을 읽음 |
 
-한 저장소에 여러 언어가 섞여 있어도 됩니다. 툴체인이 없는 언어는 경고와 함께 건너뜁니다.
+한 저장소에 여러 언어가 섞여 있어도 됩니다. Java, Go, Python의 툴체인이 없으면 아래 언어들처럼 구문으로 읽고 경고로 알립니다. Node.js도 없으면 건너뜁니다. 심볼 ID는
+어느 쪽이든 같습니다. JDK 없이 읽어도 spring-petclinic은 호출의 100%가 해석되고 엔드포인트 17개가 모두 나옵니다. rintel 자체
+코드(Go, Java, Python, JavaScript)는 Node.js만 있을 때 83.8%, 툴체인이 모두 있을 때 84.4%입니다.
 
 앞의 네 언어는 각 언어의 컴파일러로 해석하므로 호출 대상을 타입으로 압니다. Kotlin도 Kotlin 프로젝트를 한 번 빌드해 로컬
 Gradle·Maven 캐시에 컴파일러가 있으면 같습니다. 이때 rintel은 프로젝트의 Kotlin 파일과 라이브러리에 컴파일러의 프론트엔드만
@@ -543,6 +548,7 @@ rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·Type
 | 테스트되지 않은 코드에 테스트 추가, 룰 정밀화 | 0.1% | S | 3.4시간 | 40 |
 | tree-sitter로 8개 언어 추가 | 0.3% | S | 1.9일 | – |
 | Kotlin·C# 컴파일러 수준 해석 | 0.6% | S | 5.1일 | – |
+| Java, Go, Python을 구문으로도 읽기 | 0.7% | S | 6.1일 | – |
 
 마지막 단계는 리팩터링만이 아니었습니다. `untested-class` 참고가 계기가 되어 MCP 도구 전체를 호출하는 테스트와 어댑터별
 자기 언어 단위 테스트를 추가했고, 룰 두 개를 고쳤습니다: 테스트가 호출을 따라 닿으면 테스트된 클래스로 보고, Go 소스
@@ -563,8 +569,11 @@ rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·Type
 
 ## 기여
 
-이슈와 풀 리퀘스트를 환영합니다. 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)를, 취약점 제보는
-[SECURITY.md](SECURITY.md)를 참고하세요.
+작은 예제로 신고한 틀린 호출자부터 새 언어(대부분 문법을 설명하는 모듈 하나)까지 이슈와 풀 리퀘스트를 환영합니다.
+개발 환경, 변경이 지켜야 할 것, 언어 추가, 병합 과정은 [CONTRIBUTING.ko.md](CONTRIBUTING.ko.md)에 있습니다. 처음이라면
+[`good first issue`](https://github.com/spro1/rintel-code/labels/good%20first%20issue) 라벨을 보세요. 질문은
+[Discussions](https://github.com/spro1/rintel-code/discussions)에, 취약점은 [SECURITY.md](SECURITY.md)에 적힌 대로 비공개로
+신고해 주세요.
 
 ```sh
 make test     # go vet + go test

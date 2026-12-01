@@ -8,17 +8,17 @@ TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala)의 �
 
 ## 1. 설치하고 PC 점검하기
 
+[릴리스 페이지](https://github.com/spro1/rintel-code/releases/latest)에서 자기 시스템용 압축 파일을 받아 `rintel`을
+`PATH`에 둡니다(시스템별 명령은 [설치](install.md)에 있습니다). Go가 있으면
+`go install github.com/spro1/rintel-code/cmd/rintel@latest`도 됩니다. 그다음:
+
 ```sh
-go install github.com/spro1/rintel-code/cmd/rintel@latest
 rintel doctor
 ```
 
-`rintel doctor`는 이 PC에서 어떤 언어를 분석할 수 있는지 알려 주고, 없는 것은 설치 명령까지 보여 줍니다. 요약하면 Java는
-JDK, Go는 Go 툴체인, Python은 `python3`, TypeScript·JavaScript와 구문으로 읽는 여덟 언어(Kotlin, C#, Rust, Ruby, PHP, C,
-C++, Scala)는 Node.js가 필요합니다. 툴체인이 없는 언어는 건너뛰고 나머지는 그대로 분석합니다. 선택 항목까지 포함한 전체
-목록은 [요구 사항](https://github.com/spro1/rintel-code/blob/main/README.ko.md#요구-사항)에 있습니다.
-
-셸이 `rintel`을 찾지 못하면 `$(go env GOPATH)/bin`을 `PATH`에 추가하세요.
+`rintel doctor`는 이 PC에서 어떤 언어를 분석할 수 있는지 알려 주고, 없는 것은 설치 명령까지 보여 줍니다. 요약하면 rintel에
+필요한 것은 Node.js 하나입니다. 그것만으로 모든 언어를 분석하며, 툴체인이 없는 Java, Go, Python은 구문으로 읽습니다. JDK,
+Go 툴체인, `python3`, .NET SDK가 있으면 그 언어의 분석이 깊어집니다. 언어별 안내는 [설치](install.md)에 있습니다.
 
 ## 2. 분석이 얼마나 볼 수 있는지 확인하기
 

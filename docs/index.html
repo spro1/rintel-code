@@ -27,7 +27,7 @@ code { background: var(--code); padding: 1px 5px; } pre code { background: none;
 img.shot { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
 figure { margin: 0; } figcaption { color: var(--muted); font-size: 14px; margin-top: 8px; }
 table { border-collapse: collapse; width: 100%; font-size: 15px; } th, td { text-align: left; padding: 9px 12px; border: 1px solid var(--line); vertical-align: top; }
-th { background: var(--alt); font-weight: 600; } td code { white-space: nowrap; }
+th { background: var(--alt); font-weight: 600; } td code { white-space: nowrap; } .install td code { white-space: normal; overflow-wrap: anywhere; }
 .scroll { overflow-x: auto; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 22px 40px; }
 .grid h3 { font-size: 17px; margin: 0 0 4px; } .grid p { margin: 0; color: var(--muted); }
@@ -41,6 +41,8 @@ footer { border-top: 1px solid var(--line); margin-top: 80px; color: var(--muted
   <nav>
     <a href="demo/petclinic.html">Live report</a>
     <a href="demo/rintel.html">rintel on rintel</a>
+    <a href="#install">Install</a>
+    <a href="#contribute">Contribute</a>
     <a href="https://github.com/spro1/rintel-code/tree/main/docs#readme">Guides</a>
     <a href="https://github.com/spro1/rintel-code">GitHub</a>
     <a href="ko.html">한국어</a>
@@ -49,7 +51,8 @@ footer { border-top: 1px solid var(--line); margin-top: 80px; color: var(--muted
 <main class="wrap">
   <h1>Know what your change touches before you push it.</h1>
   <p class="lead">rintel reads a repository once and answers the questions text search gets wrong: who calls this, what breaks if it changes, which tests cover it, and what is insecure. It runs locally and never executes the code it reads.</p>
-  <pre><code>go install github.com/spro1/rintel-code/cmd/rintel@latest
+  <pre><code>curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_darwin_arm64.tar.gz | tar xz
+sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 cd your-repository
 rintel report --open</code></pre>
   <div class="actions">
@@ -89,6 +92,7 @@ rintel report --open</code></pre>
     <tr><td>Untested code tested, rules made more precise</td><td>0.1%</td><td>S</td><td>3.4 hours</td></tr>
     <tr><td>Eight languages added through tree-sitter</td><td>0.3%</td><td>S</td><td>1.9 days</td></tr>
     <tr><td>Kotlin and C# at compiler level</td><td>0.6%</td><td>S</td><td>5.1 days</td></tr>
+    <tr><td>Java, Go and Python readable from syntax</td><td>0.7%</td><td>S</td><td>6.1 days</td></tr>
   </table></div>
   <p style="margin-top:12px"><a href="demo/rintel.html">Open rintel's own report</a></p>
 
@@ -117,25 +121,41 @@ Tests that reach the change (13)
   <ul class="plain"><li><code>rintel</code>: who calls this, where is it used, is it safe to delete</li><li><code>/rintel:impact</code>: what a change affects and which tests to run</li><li><code>/rintel:security</code>: a security review that checks each finding against the code</li><li>Any MCP client can use the server: <code>rintel mcp</code></li></ul>
 
   <h2>Guides</h2>
-  <ul class="plain"><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/getting-started.md">Getting started</a>: install, first scan, first answers</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/code-review.md">Review a change</a>: impact, tests to run, safe deletion</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ci.md">Use it in CI</a>: a quality and security gate, SARIF</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/claude-code.md">Use it from Claude Code</a>: the plugin, skills and MCP server</li></ul>
+  <ul class="plain"><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/install.md">Install</a>: each system, each language</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/getting-started.md">Getting started</a>: install, first scan, first answers</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/code-review.md">Review a change</a>: impact, tests to run, safe deletion</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ci.md">Use it in CI</a>: a quality and security gate, SARIF</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/claude-code.md">Use it from Claude Code</a>: the plugin, skills and MCP server</li></ul>
 
-  <h2>Languages</h2>
-  <p>Java (Spring, Lombok), Go, TypeScript and JavaScript (React, Vue), and Python, each resolved with its own toolchain: a JDK, the Go toolchain, Node.js with a bundled TypeScript compiler, and python3.</p>
-  <p>Kotlin and C# are resolved by their compilers too when they are on the machine: the Kotlin compiler from the Gradle or Maven cache (any Kotlin project built once puts it there), and Roslyn from an installed .NET SDK. Without them, and for Rust, Ruby, PHP, C, C++ and Scala, rintel reads the syntax with a bundled tree-sitter: names resolve through declarations, imports and declared types, and calls that only a type checker could pin down are marked as inferred. Measured on eight open-source projects, 95.6% to 100% of repository calls resolve; see the <a href="https://github.com/spro1/rintel-code#languages">table in the README</a>.</p>
-
-  <h2>What you need</h2>
-  <p>Node.js and the toolchain of the language you work in. No server, database, IDE or account, and nothing is downloaded or run from the repository.</p>
+  <h2 id="languages">Languages</h2>
+  <p>Twelve languages. Each is read at the deepest level the machine allows: by its own compiler when its toolchain is installed, otherwise from its syntax with a bundled tree-sitter, where names resolve through declarations, imports and declared types and anything only a type checker could pin down is marked as inferred.</p>
   <div class="scroll"><table>
-    <tr><th>Language</th><th>Needs</th><th>Optional, for more precision</th></tr>
-    <tr><td>Java</td><td>a JDK 17+</td><td>the project built once (libraries in the Gradle or Maven cache)</td></tr>
-    <tr><td>Go</td><td>the Go toolchain</td><td></td></tr>
-    <tr><td>TypeScript, JavaScript, Vue</td><td>Node.js 18+</td><td><code>npm install</code> done (types from <code>node_modules</code>)</td></tr>
-    <tr><td>Python</td><td>python3 3.8+</td><td></td></tr>
-    <tr><td>Kotlin</td><td>Node.js 18+</td><td>a JDK and a Kotlin project built once: compiler-level calls</td></tr>
-    <tr><td>C#</td><td>Node.js 18+</td><td>a .NET SDK: compiler-level calls; a restore: package calls</td></tr>
-    <tr><td>Rust, Ruby, PHP, C, C++, Scala</td><td>Node.js 18+</td><td></td></tr>
+    <tr><th>Language</th><th>With Node.js only</th><th>With its toolchain</th><th>Measured (repository calls resolved)</th></tr>
+    <tr><td>Java (Spring, Lombok)</td><td>syntax</td><td>compiler (JDK 17+)</td><td>spring-petclinic 100%, realworld 100%</td></tr>
+    <tr><td>Go</td><td>syntax</td><td>compiler (Go toolchain)</td><td>client-go 98.7% (2,453 files)</td></tr>
+    <tr><td>TypeScript, JavaScript (React, Vue)</td><td colspan="2">compiler (bundled TypeScript 5.9)</td><td></td></tr>
+    <tr><td>Python (FastAPI, Flask)</td><td>syntax</td><td>Python's own parser (python3)</td><td></td></tr>
+    <tr><td>Kotlin</td><td>syntax</td><td>compiler (Kotlin from the Gradle or Maven cache, and a JDK)</td><td>spring-petclinic-kotlin 100%</td></tr>
+    <tr><td>C#</td><td>syntax</td><td>compiler (Roslyn from a .NET SDK)</td><td>eShopOnWeb 99.5%</td></tr>
+    <tr><td>Rust, Ruby, PHP, C, C++, Scala</td><td colspan="2">syntax</td><td>ripgrep 95.6%, rails-realworld 100%, laravel-realworld 99.6%, jq 100%, leveldb 98.7%, gitbucket 96.7%</td></tr>
   </table></div>
-  <p style="margin-top:12px"><code>rintel doctor</code> checks the machine and prints the install command for anything missing. <a href="https://github.com/spro1/rintel-code#requirements">Full requirements</a></p>
+  <p style="margin-top:12px">Details and the inferred share per project are in the <a href="https://github.com/spro1/rintel-code#languages">README</a>.</p>
+
+  <h2 id="install">Install</h2>
+  <p>One binary, plus Node.js 18+. Nothing else is required: no server, database, IDE or account, and nothing is downloaded or run from the repository. A language's toolchain makes its analysis deeper.</p>
+  <div class="scroll"><table class="install">
+    <tr><th>System</th><th>rintel</th><th>Node.js</th></tr>
+    <tr><td>macOS</td><td><code>curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_darwin_arm64.tar.gz | tar xz</code> (Intel: <code>darwin_amd64</code>), then move <code>rintel</code> onto your PATH</td><td><code>brew install node</code></td></tr>
+    <tr><td>Linux</td><td><code>curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_linux_amd64.tar.gz | tar xz</code> (or <code>linux_arm64</code>)</td><td><code>sudo apt install nodejs</code></td></tr>
+    <tr><td>Windows</td><td><a href="https://github.com/spro1/rintel-code/releases/latest">rintel_windows_amd64.zip</a>, unzip, add to PATH</td><td><code>winget install OpenJS.NodeJS.LTS</code></td></tr>
+    <tr><td>With Go</td><td colspan="2"><code>go install github.com/spro1/rintel-code/cmd/rintel@latest</code></td></tr>
+  </table></div>
+  <p style="margin-top:12px">Then <code>rintel doctor</code>: it says how each language will be read on this machine and prints the install command for anything missing. Checksums, every system and each language's toolchain: <a href="https://github.com/spro1/rintel-code/blob/main/docs/install.md">install guide</a>.</p>
+
+  <h2 id="contribute">Contribute</h2>
+  <p>rintel is Apache-2.0 and open to contributions, from a wrong caller reported with a five-line example to a whole new language, which is mostly one file describing its grammar.</p>
+  <div class="grid">
+    <div><h3>Report what is wrong</h3><p>A missing caller or a false finding, with the smallest code that shows it: <a href="https://github.com/spro1/rintel-code/issues/new/choose">open an issue</a>.</p></div>
+    <div><h3>Pick something to do</h3><p>Issues marked <a href="https://github.com/spro1/rintel-code/labels/good%20first%20issue">good first issue</a> are small and self-contained; <a href="https://github.com/spro1/rintel-code/labels/help%20wanted">help wanted</a> are bigger.</p></div>
+    <div><h3>Add a language</h3><p>A tree-sitter grammar, one module, a fixture and a test. The <a href="https://github.com/spro1/rintel-code/blob/main/CONTRIBUTING.md#adding-a-language">contributing guide</a> walks through it.</p></div>
+    <div><h3>Ask or propose</h3><p>Questions and ideas go to <a href="https://github.com/spro1/rintel-code/discussions">Discussions</a>; security problems are reported <a href="https://github.com/spro1/rintel-code/security/advisories/new">privately</a>.</p></div>
+  </div>
 </main>
 <footer><div class="wrap">Apache-2.0. The demo report analyzes <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a> (Apache-2.0); it contains symbol names, file paths and the statements of each method's control flow with string values hidden, not the source files.</div></footer>
 </body>
