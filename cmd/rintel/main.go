@@ -686,21 +686,25 @@ func searchRows(r *SearchResult) [][2]string {
 	return rows
 }
 
-// doctor reports which languages can be analyzed on this machine. Each needs its own toolchain; none is required for the others.
 // doctor checks each language's toolchain, says how to install what is missing, and ends with what can be analyzed.
 func doctor() {
 	doctorHave("git") // optional: without it scans just carry no commit
 	var ready, missing []string
 	for _, c := range []struct {
-		langs string
-		check func() bool
+		langs, fam string
+		check      func() bool
 	}{
-		{"Java", doctorJava}, {"Go", doctorGo}, {"TypeScript/JavaScript/Vue", doctorTypeScript}, {"Python", doctorPython},
-		{"Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala", doctorTree},
+		{"Java", "java", doctorJava}, {"Go", "go", doctorGo}, {"TypeScript/JavaScript/Vue", "ts", doctorTypeScript}, {"Python", "py", doctorPython},
+		{"Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala", "tree", doctorTree},
 	} {
-		if c.check() {
+		switch {
+		case c.check():
 			ready = append(ready, c.langs)
-		} else {
+		case syntaxFallbackHelp[c.fam] != "" && exec.Command("node", "--version").Run() == nil:
+			// without its toolchain the language is still read, from syntax, by the tree-sitter adapter
+			fmt.Println("     " + tr("meanwhile "+c.langs+" files are read from syntax (Node.js): declarations, metrics and most calls", "그동안 "+c.langs+" 파일은 구문으로 읽습니다 (Node.js): 선언, 지표, 대부분의 호출"))
+			ready = append(ready, c.langs+tr(" (syntax only)", " (구문만)"))
+		default:
 			missing = append(missing, c.langs)
 		}
 	}
@@ -751,7 +755,7 @@ func doctorMissing(what, tool string) {
 func doctorJava() bool {
 	java, javac := doctorHave("java"), doctorHave("javac")
 	if !java || !javac {
-		doctorMissing(tr("Java analysis unavailable: needs a JDK 17+ with javac", "Java 분석 불가: JDK 17 이상(javac 포함)이 필요합니다"), "jdk")
+		doctorMissing(tr("Java at compiler level unavailable: needs a JDK 17+ with javac", "Java 컴파일러 수준 분석 불가: JDK 17 이상(javac 포함)이 필요합니다"), "jdk")
 		return false
 	}
 	if _, err := adapterDir(); err != nil {
@@ -764,7 +768,7 @@ func doctorJava() bool {
 
 func doctorGo() bool {
 	if !doctorHave("go") {
-		doctorMissing(tr("Go analysis unavailable: needs the Go toolchain (its standard library sources are read)", "Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)"), "go")
+		doctorMissing(tr("Go at compiler level unavailable: needs the Go toolchain (its standard library sources are read)", "Go 컴파일러 수준 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)"), "go")
 		return false
 	}
 	goroot, modcache, err := goEnv()
@@ -791,7 +795,7 @@ func doctorTypeScript() bool {
 
 func doctorPython() bool {
 	if !doctorHave("python3") {
-		doctorMissing(tr("Python analysis unavailable: needs python3 (3.8+)", "Python 분석 불가: python3(3.8 이상)가 필요합니다"), "python")
+		doctorMissing(tr("Python full analysis unavailable: needs python3 (3.8+)", "Python 전체 분석 불가: python3(3.8 이상)가 필요합니다"), "python")
 		return false
 	}
 	fmt.Println("ok   " + tr("Python analysis ready", "Python 분석 가능"))

@@ -715,13 +715,17 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 	a := groupFiles(s.files, emit)
 	for _, fam := range sortedKeys(a.present) {
 		if !s.tools[fam] && !s.warned {
-			s.warnings = append(s.warnings, fmt.Sprintf("%s (%d files)", toolchainHelp[fam], a.present[fam]))
+			help := toolchainHelp[fam]
+			if s.syntaxFallback(fam) {
+				help = syntaxFallbackHelp[fam]
+			}
+			s.warnings = append(s.warnings, fmt.Sprintf("%s (%d files)", help, a.present[fam]))
 		}
 	}
 	s.warned = true
 	var ir []irLine
 	for _, fam := range sortedKeys(a.groups) {
-		if !s.tools[fam] {
+		if !s.tools[fam] && !s.syntaxFallback(fam) {
 			continue
 		}
 		for _, m := range sortedKeys(a.groups[fam]) {
@@ -729,7 +733,13 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 			if len(g.emit) == 0 {
 				continue
 			}
-			lines, err := s.runAdapterFor(a, fam, m, g)
+			var lines []irLine
+			var err error
+			if s.tools[fam] {
+				lines, err = s.runAdapterFor(a, fam, m, g)
+			} else { // no toolchain: the tree-sitter adapter reads the language from its syntax
+				lines, err = treeAdapter(s.root, g.all, g.emit)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -740,6 +750,17 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 		ir[i].clean()
 	}
 	return ir, nil
+}
+
+// syntaxFallback tells whether a language whose toolchain is missing can still be read from its syntax.
+func (s *scanRun) syntaxFallback(fam string) bool {
+	return syntaxFallbackHelp[fam] != "" && s.tools["tree"]
+}
+
+var syntaxFallbackHelp = map[string]string{
+	"java": "Java files were read from syntax only: no JDK with javac on PATH (install one for compiler-level analysis)",
+	"go":   "Go files were read from syntax only: the Go toolchain is not on PATH (install it for compiler-level analysis)",
+	"py":   "Python files were read from syntax only: python3 is not on PATH (install it for full analysis)",
 }
 
 // compiled merges a compiler adapter's edges into the tree-sitter adapter's IR; without the compiler (nil, nil) or when

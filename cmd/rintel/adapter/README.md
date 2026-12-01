@@ -10,7 +10,7 @@ One adapter per language family. Each reads source files and writes the same JSO
 | `py_adapter.py` | Python | the user's `python3` (`ast` only, run with `-I`) |
 | `KtAdapter.java` | Kotlin calls at compiler level | the user's JDK and the Kotlin compiler (`kotlin-compiler-embeddable`) from the Gradle or Maven cache, front end only; compiled once per compiler into the user cache |
 | `CsAdapter.cs` | C# calls at compiler level | the user's .NET SDK: compiled once per SDK with its `csc.dll`, run with its Roslyn |
-| `tree-adapter.js` + `tree/*.js` | Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala (syntax only) | the user's Node.js and the bundled web-tree-sitter with prebuilt grammars |
+| `tree-adapter.js` + `tree/*.js` | Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala (syntax only); Java, Go and Python when their toolchain is missing | the user's Node.js and the bundled web-tree-sitter with prebuilt grammars |
 
 ## Bundled third-party code: web-tree-sitter 0.27.2 and grammars
 
@@ -29,6 +29,9 @@ each package with the SHA-256 of the npm tarball it came from:
 | php | `tree-sitter-php@0.24.2` |
 | scala | `tree-sitter-scala@0.24.0` |
 | kotlin | `@tree-sitter-grammars/tree-sitter-kotlin@1.1.0` |
+| java | `tree-sitter-java@0.23.5` |
+| go | `tree-sitter-go@0.25.0` |
+| python | `tree-sitter-python@0.25.0` |
 
 Swift and Dart are not included: no grammar built for this runtime's module format is published (the ones in older
 bundles target web-tree-sitter 0.20 and fail to load here).
@@ -38,7 +41,8 @@ To rebuild the archive:
 ```sh
 npm pack web-tree-sitter@0.27.2 tree-sitter-c@0.24.1 tree-sitter-cpp@0.23.4 tree-sitter-c-sharp@0.24.0 \
   tree-sitter-rust@0.24.0 tree-sitter-ruby@0.23.1 tree-sitter-php@0.24.2 tree-sitter-scala@0.24.0 \
-  @tree-sitter-grammars/tree-sitter-kotlin@1.1.0      # compare each tarball's SHA-256 with manifest.json
+  @tree-sitter-grammars/tree-sitter-kotlin@1.1.0 tree-sitter-java@0.23.5 tree-sitter-go@0.25.0 \
+  tree-sitter-python@0.25.0                           # compare each tarball's SHA-256 with manifest.json
 mkdir -p tree-sitter/grammars tree-sitter/licenses
 # from web-tree-sitter: web-tree-sitter.cjs, web-tree-sitter.wasm -> tree-sitter/, LICENSE -> licenses/web-tree-sitter-LICENSE
 # from each grammar: tree-sitter-<l>.wasm -> grammars/<l>.wasm, LICENSE -> licenses/<l>-LICENSE
