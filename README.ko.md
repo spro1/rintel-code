@@ -41,6 +41,7 @@ OwnerRepository.findById(Integer)                    owner/OwnerRepository.java:
 
 - [왜 rintel인가](#왜-rintel인가)
 - [설치](#설치)
+- [요구 사항](#요구-사항)
 - [빠른 시작](#빠른-시작)
 - [무엇을 물어볼 수 있나](#무엇을-물어볼-수-있나)
 - [보안·품질 점검](#보안품질-점검)
@@ -76,6 +77,48 @@ go install github.com/spro1/rintel-code/cmd/rintel@latest
 `rintel`이 `$(go env GOPATH)/bin`에 설치됩니다. 이 경로가 `PATH`에 있어야 합니다.
 소스에서 빌드하려면(Go 1.27.4 이상) `git clone https://github.com/spro1/rintel-code && cd rintel && make build`를
 실행합니다.
+
+## 요구 사항
+
+rintel은 실행 파일 하나입니다. 그 밖에 필요한 것은 저장소의 언어에 따라 다르며, `rintel doctor`가 이 PC를 점검하고 없는 것의
+설치 명령을 알려 줍니다.
+
+| 하려는 것 | 필요한 것 |
+|---|---|
+| `go install`로 설치 | Go 1.27.4 이상 (배포 바이너리가 나오기 전까지) |
+| Java 분석 | JDK 17 이상 (`javac` 포함) |
+| Go 분석 | Go 툴체인 |
+| TypeScript, JavaScript, Vue 분석 | Node.js 18 이상 |
+| Python 분석 | `python3` 3.8 이상 |
+| Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 분석 | Node.js 18 이상 |
+| *선택:* Kotlin 컴파일러 수준 분석 | JDK, 그리고 Gradle이나 Maven으로 한 번 빌드한 Kotlin 프로젝트 (컴파일러가 캐시에 생김) |
+| *선택:* C# 컴파일러 수준 분석 | .NET SDK |
+| *선택:* 라이브러리 호출 해석 (Java, Kotlin, C#) | 프로젝트를 한 번 빌드하거나 restore해서 라이브러리가 Gradle·Maven·NuGet 캐시에 있을 것 |
+| *선택:* `check --vulns` | osv.dev 접속 |
+
+정리하면 **Node.js와 작업하는 언어의 도구**면 됩니다. 이미 그 프로젝트를 빌드하는 PC라면 대개 다 갖춰져 있습니다. 그 밖에는
+필요 없습니다. 서버, 데이터베이스, IDE, 계정 모두 필요 없습니다. rintel은 아무것도 내려받지 않고(`--vulns` 조회 제외) 저장소의
+빌드나 코드를 실행하지 않습니다.
+
+| 도구 | macOS | Debian, Ubuntu | Windows |
+|---|---|---|---|
+| JDK | `brew install openjdk@21` | `sudo apt install openjdk-21-jdk` | `winget install EclipseAdoptium.Temurin.21.JDK` |
+| Go | `brew install go` | `sudo apt install golang-go` | `winget install GoLang.Go` |
+| Node.js | `brew install node` | `sudo apt install nodejs` | `winget install OpenJS.NodeJS.LTS` |
+| Python | `brew install python` | `sudo apt install python3` | `winget install Python.Python.3.12` |
+| .NET SDK | `brew install --cask dotnet-sdk` | `sudo apt install dotnet-sdk-8.0` | `winget install Microsoft.DotNet.SDK.8` |
+
+```
+$ rintel doctor --lang ko
+ok   javac  /usr/bin/javac
+ok   Java 분석 가능 (어댑터 컴파일됨)
+--   go     PATH에 없습니다
+--   Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)
+     설치: brew install go
+...
+분석 가능: Java; TypeScript/JavaScript/Vue; Python; Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala
+분석 불가: Go
+```
 
 ## 빠른 시작
 

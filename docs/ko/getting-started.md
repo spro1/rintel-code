@@ -13,8 +13,10 @@ go install github.com/spro1/rintel-code/cmd/rintel@latest
 rintel doctor
 ```
 
-`rintel doctor`는 이 PC에서 어떤 언어를 분석할 수 있는지 알려 줍니다. Java는 JDK, TypeScript는 Node.js, Python은
-`python3`, Go는 Go 툴체인이 필요합니다. 툴체인이 없는 언어는 건너뛰고 나머지는 그대로 분석합니다.
+`rintel doctor`는 이 PC에서 어떤 언어를 분석할 수 있는지 알려 주고, 없는 것은 설치 명령까지 보여 줍니다. 요약하면 Java는
+JDK, Go는 Go 툴체인, Python은 `python3`, TypeScript·JavaScript와 구문으로 읽는 여덟 언어(Kotlin, C#, Rust, Ruby, PHP, C,
+C++, Scala)는 Node.js가 필요합니다. 툴체인이 없는 언어는 건너뛰고 나머지는 그대로 분석합니다. 선택 항목까지 포함한 전체
+목록은 [요구 사항](https://github.com/spro1/rintel-code/blob/main/README.ko.md#요구-사항)에 있습니다.
 
 셸이 `rintel`을 찾지 못하면 `$(go env GOPATH)/bin`을 `PATH`에 추가하세요.
 

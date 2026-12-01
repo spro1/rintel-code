@@ -13,8 +13,11 @@ go install github.com/spro1/rintel-code/cmd/rintel@latest
 rintel doctor
 ```
 
-`rintel doctor` lists which languages can be analyzed here. Java needs a JDK, TypeScript needs Node.js, Python needs
-`python3`, Go needs the Go toolchain. A language without its toolchain is skipped, the rest still works.
+`rintel doctor` lists which languages can be analyzed here and prints the install command for anything missing. In
+short: Java needs a JDK, Go the Go toolchain, Python `python3`, and TypeScript, JavaScript and the eight languages read
+from syntax (Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala) need Node.js. A language without its toolchain is skipped,
+the rest still works. The full list, with the optional extras, is under
+[Requirements](https://github.com/spro1/rintel-code#requirements).
 
 If the shell cannot find `rintel`, add `$(go env GOPATH)/bin` to your `PATH`.
 

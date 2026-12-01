@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -686,33 +687,71 @@ func searchRows(r *SearchResult) [][2]string {
 }
 
 // doctor reports which languages can be analyzed on this machine. Each needs its own toolchain; none is required for the others.
+// doctor checks each language's toolchain, says how to install what is missing, and ends with what can be analyzed.
 func doctor() {
 	doctorHave("git") // optional: without it scans just carry no commit
-	usable := 0
-	for _, ready := range []func() bool{doctorJava, doctorGo, doctorTypeScript, doctorPython, doctorTree} {
-		if ready() {
-			usable++
+	var ready, missing []string
+	for _, c := range []struct {
+		langs string
+		check func() bool
+	}{
+		{"Java", doctorJava}, {"Go", doctorGo}, {"TypeScript/JavaScript/Vue", doctorTypeScript}, {"Python", doctorPython},
+		{"Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala", doctorTree},
+	} {
+		if c.check() {
+			ready = append(ready, c.langs)
+		} else {
+			missing = append(missing, c.langs)
 		}
 	}
-	if usable == 0 {
+	fmt.Println()
+	if len(ready) > 0 {
+		fmt.Println(tr("Ready:     ", "분석 가능: ") + strings.Join(ready, "; "))
+	}
+	if len(missing) > 0 {
+		fmt.Println(tr("Not ready: ", "분석 불가: ") + strings.Join(missing, "; "))
+	}
+	if len(ready) == 0 {
 		die(3, tr("no language can be analyzed on this machine", "이 PC에서 분석할 수 있는 언어가 없습니다"))
 	}
 }
 
+var doctorSeen = map[string]bool{}
+
+// doctorHave reports whether bin is on PATH, printing it the first time it is asked about.
 func doctorHave(bin string) bool {
 	p, err := exec.LookPath(bin)
-	if err != nil {
-		fmt.Printf("--   %-6s %s\n", bin, tr("not found on PATH", "PATH에 없습니다"))
-		return false
+	if !doctorSeen[bin] {
+		doctorSeen[bin] = true
+		if err != nil {
+			fmt.Printf("--   %-6s %s\n", bin, tr("not found on PATH", "PATH에 없습니다"))
+		} else {
+			fmt.Printf("ok   %-6s %s\n", bin, p)
+		}
 	}
-	fmt.Printf("ok   %-6s %s\n", bin, p)
-	return true
+	return err == nil
+}
+
+// installHints is how to get each tool with the usual package manager of the platform.
+var installHints = map[string]map[string]string{
+	"jdk":    {"darwin": "brew install openjdk@21", "linux": "sudo apt install openjdk-21-jdk", "windows": "winget install EclipseAdoptium.Temurin.21.JDK"},
+	"go":     {"darwin": "brew install go", "linux": "sudo apt install golang-go (or https://go.dev/dl)", "windows": "winget install GoLang.Go"},
+	"node":   {"darwin": "brew install node", "linux": "sudo apt install nodejs", "windows": "winget install OpenJS.NodeJS.LTS"},
+	"python": {"darwin": "brew install python", "linux": "sudo apt install python3", "windows": "winget install Python.Python.3.12"},
+	"dotnet": {"darwin": "brew install --cask dotnet-sdk", "linux": "sudo apt install dotnet-sdk-8.0", "windows": "winget install Microsoft.DotNet.SDK.8"},
+}
+
+func doctorMissing(what, tool string) {
+	fmt.Println("--   " + what)
+	if h := installHints[tool][runtime.GOOS]; h != "" {
+		fmt.Println("     " + tr("install: ", "설치: ") + h)
+	}
 }
 
 func doctorJava() bool {
 	java, javac := doctorHave("java"), doctorHave("javac")
 	if !java || !javac {
-		fmt.Println("--   " + tr("Java analysis unavailable: needs a JDK 17+ with javac", "Java 분석 불가: JDK 17 이상(javac 포함)이 필요합니다"))
+		doctorMissing(tr("Java analysis unavailable: needs a JDK 17+ with javac", "Java 분석 불가: JDK 17 이상(javac 포함)이 필요합니다"), "jdk")
 		return false
 	}
 	if _, err := adapterDir(); err != nil {
@@ -725,7 +764,7 @@ func doctorJava() bool {
 
 func doctorGo() bool {
 	if !doctorHave("go") {
-		fmt.Println("--   " + tr("Go analysis unavailable: needs the Go toolchain (its standard library sources are read)", "Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)"))
+		doctorMissing(tr("Go analysis unavailable: needs the Go toolchain (its standard library sources are read)", "Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)"), "go")
 		return false
 	}
 	goroot, modcache, err := goEnv()
@@ -739,7 +778,7 @@ func doctorGo() bool {
 
 func doctorTypeScript() bool {
 	if !doctorHave("node") {
-		fmt.Println("--   " + tr("TypeScript/JavaScript analysis unavailable: needs Node.js 18+", "TypeScript/JavaScript 분석 불가: Node.js 18 이상이 필요합니다"))
+		doctorMissing(tr("TypeScript/JavaScript analysis unavailable: needs Node.js 18+", "TypeScript/JavaScript 분석 불가: Node.js 18 이상이 필요합니다"), "node")
 		return false
 	}
 	if _, err := tsAdapterDir(); err != nil {
@@ -752,7 +791,7 @@ func doctorTypeScript() bool {
 
 func doctorPython() bool {
 	if !doctorHave("python3") {
-		fmt.Println("--   " + tr("Python analysis unavailable: needs python3 (3.8+)", "Python 분석 불가: python3(3.8 이상)가 필요합니다"))
+		doctorMissing(tr("Python analysis unavailable: needs python3 (3.8+)", "Python 분석 불가: python3(3.8 이상)가 필요합니다"), "python")
 		return false
 	}
 	fmt.Println("ok   " + tr("Python analysis ready", "Python 분석 가능"))
@@ -761,7 +800,7 @@ func doctorPython() bool {
 
 func doctorTree() bool {
 	if !doctorHave("node") {
-		fmt.Println("--   " + tr("Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala analysis unavailable: needs Node.js 18+", "Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 분석 불가: Node.js 18 이상이 필요합니다"))
+		doctorMissing(tr("Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala analysis unavailable: needs Node.js 18+", "Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 분석 불가: Node.js 18 이상이 필요합니다"), "node")
 		return false
 	}
 	if _, err := treeAdapterDir(); err != nil {
@@ -769,22 +808,37 @@ func doctorTree() bool {
 		return false
 	}
 	fmt.Println("ok   " + tr("Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala analysis ready, from syntax (bundled tree-sitter 0.27.2)", "Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 구문 분석 가능 (내장 tree-sitter 0.27.2)"))
-	if jars, v := kotlinCompiler(); jars == nil {
-		fmt.Println("--   " + tr("Kotlin calls are read from syntax: no Kotlin compiler in the Gradle or Maven cache (building a Kotlin project once puts it there)",
-			"Kotlin 호출은 구문으로 읽습니다: Gradle·Maven 캐시에 Kotlin 컴파일러가 없습니다 (Kotlin 프로젝트를 한 번 빌드하면 생깁니다)"))
-	} else if _, err := ktAdapterDir(jars); err != nil {
-		fmt.Println("--   " + tr("Kotlin calls are read from syntax: ", "Kotlin 호출은 구문으로 읽습니다: ") + firstLine(err.Error()))
-	} else {
+	doctorKotlin()
+	doctorCSharp()
+	return true
+}
+
+// doctorKotlin and doctorCSharp report the optional compiler level; syntax-only analysis works without it.
+func doctorKotlin() {
+	jars, v := kotlinCompiler()
+	switch {
+	case jars == nil:
+		fmt.Println("--   " + tr("Kotlin calls are read from syntax: no Kotlin compiler in the Gradle or Maven cache", "Kotlin 호출은 구문으로 읽습니다: Gradle·Maven 캐시에 Kotlin 컴파일러가 없습니다"))
+		fmt.Println("     " + tr("for compiler level: build any Kotlin project once with Gradle or Maven (and have a JDK)", "컴파일러 수준으로 하려면: Kotlin 프로젝트를 Gradle이나 Maven으로 한 번 빌드하세요 (JDK 필요)"))
+	case !doctorSeen["javac"] || exec.Command("javac", "-version").Run() != nil:
+		fmt.Println("--   " + tr("Kotlin calls are read from syntax: the cached Kotlin compiler needs a JDK", "Kotlin 호출은 구문으로 읽습니다: 캐시의 Kotlin 컴파일러를 쓰려면 JDK가 필요합니다"))
+	default:
+		if _, err := ktAdapterDir(jars); err != nil {
+			fmt.Println("--   " + tr("Kotlin calls are read from syntax: ", "Kotlin 호출은 구문으로 읽습니다: ") + firstLine(err.Error()))
+			return
+		}
 		fmt.Println("ok   " + fmt.Sprintf(tr("Kotlin calls resolved by the Kotlin %s compiler from the cache", "Kotlin 호출을 캐시의 Kotlin %s 컴파일러로 해석"), v))
 	}
+}
+
+func doctorCSharp() {
 	if _, v := dotnetSDK(); v == "" {
-		fmt.Println("--   " + tr("C# calls are read from syntax: no .NET SDK found", "C# 호출은 구문으로 읽습니다: .NET SDK가 없습니다"))
+		doctorMissing(tr("C# calls are read from syntax: no .NET SDK found (optional, for compiler level)", "C# 호출은 구문으로 읽습니다: .NET SDK가 없습니다 (컴파일러 수준용, 선택)"), "dotnet")
 	} else if _, err := csAdapterDir(); err != nil {
 		fmt.Println("--   " + tr("C# calls are read from syntax: ", "C# 호출은 구문으로 읽습니다: ") + firstLine(err.Error()))
 	} else {
 		fmt.Println("ok   " + fmt.Sprintf(tr("C# calls resolved by Roslyn from the .NET SDK %s", "C# 호출을 .NET SDK %s의 Roslyn으로 해석"), v))
 	}
-	return true
 }
 
 // otherSources names the languages found that rintel does not analyze, so "nothing to analyze" is not a dead end.

@@ -119,7 +119,21 @@ Tests that reach the change (13)
 
   <h2>지원 언어</h2>
   <p>Java(Spring, Lombok), Go, TypeScript·JavaScript(React, Vue), Python은 각 언어의 도구로 해석합니다: JDK, Go 툴체인, Node.js와 내장 TypeScript 컴파일러, python3.</p>
-  <p>Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala는 내장 tree-sitter로 구문을 읽습니다. 이름은 선언, import, 선언된 타입으로 해석하고, 타입 검사기만 확정할 수 있는 호출은 추정으로 표시합니다. 오픈소스 프로젝트 8개에서 저장소 안 호출의 95.6~100%가 해석됐습니다. <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#지원-언어">README의 표</a>를 참고하세요.</p>
+  <p>Kotlin과 C#은 PC에 컴파일러가 있으면 컴파일러로 해석합니다. Kotlin은 Gradle·Maven 캐시의 Kotlin 컴파일러(Kotlin 프로젝트를 한 번 빌드하면 생김), C#은 설치된 .NET SDK의 Roslyn을 씁니다. 컴파일러가 없을 때와 Rust, Ruby, PHP, C, C++, Scala는 내장 tree-sitter로 구문을 읽습니다. 이름은 선언, import, 선언된 타입으로 해석하고, 타입 검사기만 확정할 수 있는 호출은 추정으로 표시합니다. 오픈소스 프로젝트 8개에서 저장소 안 호출의 95.6~100%가 해석됐습니다. <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#지원-언어">README의 표</a>를 참고하세요.</p>
+
+  <h2>필요한 것</h2>
+  <p>Node.js와 작업하는 언어의 도구면 됩니다. 서버, 데이터베이스, IDE, 계정은 필요 없고, 아무것도 내려받거나 저장소의 코드를 실행하지 않습니다.</p>
+  <div class="scroll"><table>
+    <tr><th>언어</th><th>필요한 것</th><th>선택 (더 정확하게)</th></tr>
+    <tr><td>Java</td><td>JDK 17 이상</td><td>프로젝트를 한 번 빌드 (라이브러리가 Gradle·Maven 캐시에)</td></tr>
+    <tr><td>Go</td><td>Go 툴체인</td><td></td></tr>
+    <tr><td>TypeScript, JavaScript, Vue</td><td>Node.js 18 이상</td><td><code>npm install</code> 완료 (<code>node_modules</code>의 타입)</td></tr>
+    <tr><td>Python</td><td>python3 3.8 이상</td><td></td></tr>
+    <tr><td>Kotlin</td><td>Node.js 18 이상</td><td>JDK와 한 번 빌드한 Kotlin 프로젝트: 컴파일러 수준 호출</td></tr>
+    <tr><td>C#</td><td>Node.js 18 이상</td><td>.NET SDK: 컴파일러 수준 호출, restore: 패키지 호출</td></tr>
+    <tr><td>Rust, Ruby, PHP, C, C++, Scala</td><td>Node.js 18 이상</td><td></td></tr>
+  </table></div>
+  <p style="margin-top:12px"><code>rintel doctor</code>가 PC를 점검하고 없는 것의 설치 명령을 알려 줍니다. <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#요구-사항">전체 요구 사항</a></p>
 </main>
 <footer><div class="wrap">Apache-2.0. 데모 보고서는 <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a>(Apache-2.0)을 분석한 것으로, 심볼 이름, 파일 경로, 그리고 문자열 값을 가린 메서드별 제어 흐름 문장을 담으며 소스 파일 자체는 없습니다.</div></footer>
 </body>

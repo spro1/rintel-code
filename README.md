@@ -41,6 +41,7 @@ OwnerRepository.findById(Integer)                    owner/OwnerRepository.java:
 
 - [Why rintel](#why-rintel)
 - [Install](#install)
+- [Requirements](#requirements)
 - [Quick start](#quick-start)
 - [What you can ask](#what-you-can-ask)
 - [Security and quality checks](#security-and-quality-checks)
@@ -76,6 +77,48 @@ go install github.com/spro1/rintel-code/cmd/rintel@latest
 
 This puts `rintel` in `$(go env GOPATH)/bin`; make sure that directory is on your `PATH`.
 To build from source (Go 1.27.4 or newer): `git clone https://github.com/spro1/rintel-code && cd rintel && make build`.
+
+## Requirements
+
+rintel is a single binary. What else it needs depends on the languages in the repository, and `rintel doctor` checks
+this machine and prints the install command for anything missing.
+
+| To | You need |
+|---|---|
+| Install with `go install` | Go 1.27.4+ (until release binaries are published) |
+| Analyze Java | a JDK 17+ with `javac` |
+| Analyze Go | the Go toolchain |
+| Analyze TypeScript, JavaScript, Vue | Node.js 18+ |
+| Analyze Python | `python3` 3.8+ |
+| Analyze Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ |
+| *Optional:* Kotlin at compiler level | a JDK, and any Kotlin project built once with Gradle or Maven (that caches the compiler) |
+| *Optional:* C# at compiler level | a .NET SDK |
+| *Optional:* library calls resolved (Java, Kotlin, C#) | the project built or restored once, so its libraries are in the Gradle, Maven or NuGet cache |
+| *Optional:* `check --vulns` | network access to osv.dev |
+
+In practice: **Node.js plus the toolchain of the language you work in.** A machine that already builds the project
+usually has everything. Nothing else is involved: no server, database, IDE or account. rintel downloads nothing
+(except the `--vulns` lookup) and never runs the repository's build or code.
+
+| Tool | macOS | Debian, Ubuntu | Windows |
+|---|---|---|---|
+| JDK | `brew install openjdk@21` | `sudo apt install openjdk-21-jdk` | `winget install EclipseAdoptium.Temurin.21.JDK` |
+| Go | `brew install go` | `sudo apt install golang-go` | `winget install GoLang.Go` |
+| Node.js | `brew install node` | `sudo apt install nodejs` | `winget install OpenJS.NodeJS.LTS` |
+| Python | `brew install python` | `sudo apt install python3` | `winget install Python.Python.3.12` |
+| .NET SDK | `brew install --cask dotnet-sdk` | `sudo apt install dotnet-sdk-8.0` | `winget install Microsoft.DotNet.SDK.8` |
+
+```
+$ rintel doctor
+ok   javac  /usr/bin/javac
+ok   Java analysis ready (adapter compiled)
+--   go     not found on PATH
+--   Go analysis unavailable: needs the Go toolchain (its standard library sources are read)
+     install: brew install go
+...
+Ready:     Java; TypeScript/JavaScript/Vue; Python; Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala
+Not ready: Go
+```
 
 ## Quick start
 

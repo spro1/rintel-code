@@ -31,6 +31,9 @@ may change behavior.
 - Control-flow flowchart of every method in the report's Structure tab, for all four languages.
 - `rintel impact` shows, for each changed method, the fewest test cases that run every branch (`min_tests`).
 - The report has an icon and a reworked look.
+- `rintel doctor` prints the install command for each missing toolchain (Homebrew, apt or winget), the optional
+  compiler level for Kotlin and C#, and a closing summary of what can and cannot be analyzed; the READMEs and the
+  website list the requirements in one place.
 - Guides, website and the petclinic demo updated for the above; a second live report analyzes rintel itself, and
   the READMEs show how its own debt grade went from B to S.
 

@@ -119,7 +119,21 @@ Tests that reach the change (13)
 
   <h2>Languages</h2>
   <p>Java (Spring, Lombok), Go, TypeScript and JavaScript (React, Vue), and Python, each resolved with its own toolchain: a JDK, the Go toolchain, Node.js with a bundled TypeScript compiler, and python3.</p>
-  <p>Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala, read from their syntax with a bundled tree-sitter: names resolve through declarations, imports and declared types, and calls that only a type checker could pin down are marked as inferred. Measured on eight open-source projects, 95.6% to 100% of repository calls resolve; see the <a href="https://github.com/spro1/rintel-code#languages">table in the README</a>.</p>
+  <p>Kotlin and C# are resolved by their compilers too when they are on the machine: the Kotlin compiler from the Gradle or Maven cache (any Kotlin project built once puts it there), and Roslyn from an installed .NET SDK. Without them, and for Rust, Ruby, PHP, C, C++ and Scala, rintel reads the syntax with a bundled tree-sitter: names resolve through declarations, imports and declared types, and calls that only a type checker could pin down are marked as inferred. Measured on eight open-source projects, 95.6% to 100% of repository calls resolve; see the <a href="https://github.com/spro1/rintel-code#languages">table in the README</a>.</p>
+
+  <h2>What you need</h2>
+  <p>Node.js and the toolchain of the language you work in. No server, database, IDE or account, and nothing is downloaded or run from the repository.</p>
+  <div class="scroll"><table>
+    <tr><th>Language</th><th>Needs</th><th>Optional, for more precision</th></tr>
+    <tr><td>Java</td><td>a JDK 17+</td><td>the project built once (libraries in the Gradle or Maven cache)</td></tr>
+    <tr><td>Go</td><td>the Go toolchain</td><td></td></tr>
+    <tr><td>TypeScript, JavaScript, Vue</td><td>Node.js 18+</td><td><code>npm install</code> done (types from <code>node_modules</code>)</td></tr>
+    <tr><td>Python</td><td>python3 3.8+</td><td></td></tr>
+    <tr><td>Kotlin</td><td>Node.js 18+</td><td>a JDK and a Kotlin project built once: compiler-level calls</td></tr>
+    <tr><td>C#</td><td>Node.js 18+</td><td>a .NET SDK: compiler-level calls; a restore: package calls</td></tr>
+    <tr><td>Rust, Ruby, PHP, C, C++, Scala</td><td>Node.js 18+</td><td></td></tr>
+  </table></div>
+  <p style="margin-top:12px"><code>rintel doctor</code> checks the machine and prints the install command for anything missing. <a href="https://github.com/spro1/rintel-code#requirements">Full requirements</a></p>
 </main>
 <footer><div class="wrap">Apache-2.0. The demo report analyzes <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a> (Apache-2.0); it contains symbol names, file paths and the statements of each method's control flow with string values hidden, not the source files.</div></footer>
 </body>
