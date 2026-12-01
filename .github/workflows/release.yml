@@ -38,4 +38,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/* --title "$TAG" --notes "See CHANGELOG.md for what changed. Verify a download with: sha256sum -c checksums.txt --ignore-missing"
+        run: |
+          gh release create "$TAG" dist/* --title "$TAG" \
+            --notes "See CHANGELOG.md for what changed. Verify a download with: sha256sum -c checksums.txt --ignore-missing"
