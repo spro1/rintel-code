@@ -147,13 +147,19 @@ func pkgName(id string) string {
 		return ""
 	}
 	q = q[:i]
-	if strings.HasPrefix(id, "ts:") || strings.HasPrefix(id, "py:") {
+	if fileScoped(id) {
 		if j := strings.LastIndex(q, "/"); j >= 0 {
 			return q[:j]
 		}
 		return "."
 	}
 	return q
+}
+
+// fileScoped tells the languages whose IDs start with the file path, so that the package is the directory: TypeScript,
+// Python and the tree-sitter languages. Java and Go IDs start with the package.
+func fileScoped(id string) bool {
+	return !strings.HasPrefix(id, "java:") && !strings.HasPrefix(id, "go:")
 }
 
 // ---- dependencies ----
@@ -684,7 +690,7 @@ func (by findings) unusedCode(g *graph) {
 
 // implicitlyCalled tells whether a method name is called by convention (accessors, entry points, dunder methods).
 func implicitlyCalled(name string) bool {
-	return accessorName.MatchString(name) || name == "main" || name == "init" || name == "default" || strings.HasPrefix(name, "__")
+	return accessorName.MatchString(name) || name == "main" || name == "init" || name == "default" || strings.HasPrefix(name, "__") || strings.HasPrefix(name, "~") // ~T: a C++ destructor
 }
 
 // unusedCandidate tells whether method n may be reported as unused at all.

@@ -1,8 +1,8 @@
 # 시작하기
 
 설치부터 첫 답을 얻기까지 10분이면 됩니다. 예시는
-[spring-petclinic](https://github.com/spring-projects/spring-petclinic)을 쓰지만, Java·Go·TypeScript/JavaScript·
-Python 저장소라면 똑같이 동작합니다.
+[spring-petclinic](https://github.com/spring-projects/spring-petclinic)을 쓰지만, rintel이 읽는 언어(Java, Go,
+TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala)의 저장소라면 똑같이 동작합니다.
 
 [English](../getting-started.md) · [전체 가이드](../README.md)
 

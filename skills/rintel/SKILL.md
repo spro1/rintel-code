@@ -2,7 +2,8 @@
 name: rintel
 description: >
   Use this INSTEAD of grep or text search whenever the question is about how
-  code is connected in a Java, Go, TypeScript/JavaScript or Python repository:
+  code is connected in a Java, Go, TypeScript/JavaScript, Python, Kotlin, C#,
+  Rust, Ruby, PHP, C, C++ or Scala repository:
   who calls or uses a function, method, class or field; what a change or
   deletion would break; which tests cover a change; what the REST endpoints
   are; dependency cycles; complexity hot spots; security vulnerabilities and

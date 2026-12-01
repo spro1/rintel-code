@@ -116,7 +116,7 @@ func (n *mNode) pkg() string {
 		return ""
 	}
 	q = q[:i]
-	if strings.HasPrefix(n.id, "ts:") || strings.HasPrefix(n.id, "py:") { // the ID names the file; the package is its directory
+	if fileScoped(n.id) { // the ID names the file; the package is its directory
 		if j := strings.LastIndex(q, "/"); j >= 0 {
 			return q[:j]
 		}

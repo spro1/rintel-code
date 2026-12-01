@@ -6,7 +6,8 @@ description: >
   REST endpoints involved and the tests to run. Use when the user asks "what
   does this change affect", "what should I test", "is this change safe",
   "review my change", or right after finishing an edit to existing code in a
-  Java, Go, TypeScript/JavaScript or Python repository. Optional argument: a
+  Java, Go, TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++
+  or Scala repository. Optional argument: a
   git revision to compare against (default: uncommitted changes).
 argument-hint: "[base revision, e.g. origin/main]"
 ---

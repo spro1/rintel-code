@@ -7,5 +7,11 @@ Copyright (c) Microsoft Corporation. Licensed under the Apache License, Version 
 Its license and third-party notices are inside the archive:
 typescript/LICENSE.txt and typescript/ThirdPartyNoticeText.txt.
 
+This product bundles web-tree-sitter 0.27.2 and the prebuilt WebAssembly grammars of tree-sitter-c 0.24.1,
+tree-sitter-cpp 0.23.4, tree-sitter-c-sharp 0.24.0, tree-sitter-rust 0.24.0, tree-sitter-ruby 0.23.1,
+tree-sitter-php 0.24.2, tree-sitter-scala 0.24.0 and @tree-sitter-grammars/tree-sitter-kotlin 1.1.0, unmodified
+(cmd/rintel/adapter/tree-sitter-0.27.2.tar.gz). Each is licensed under the MIT License; the license texts are inside
+the archive under tree-sitter/licenses/, and tree-sitter/manifest.json records the package and its tarball hash.
+
 The Go modules compiled into the rintel binary, with their licence texts, are listed in
 THIRD_PARTY_NOTICES. Ship that file together with any binary distribution.

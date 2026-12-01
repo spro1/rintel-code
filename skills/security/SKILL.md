@@ -2,7 +2,8 @@
 name: security
 description: >
   Find and triage security problems in a Java, Go, TypeScript/JavaScript or
-  Python repository: hardcoded secrets, SQL built from strings, disabled TLS
+  Python repository (and secrets and SQL built from strings in Kotlin, C#,
+  Rust, Ruby, PHP, C, C++ and Scala): hardcoded secrets, SQL built from strings, disabled TLS
   verification, unsafe deserialization, eval, weak crypto, command execution,
   HTML injection, and optionally known-vulnerable dependency versions. Use
   when asked to "find vulnerabilities", "security review", "security audit",

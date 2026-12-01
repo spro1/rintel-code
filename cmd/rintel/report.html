@@ -180,7 +180,7 @@ for (const [s, , reason] of D.unresolved) if (reason === "missing-type" && S[s].
 for (const e of E) { const c = S[e.d].cls; if (c && !c.test && S[e.s].test) c.testRefs++; }
 
 const classes = S.filter(s => !s.ext && s.type === "class" && s.cls === s);
-const byFile = id => id.startsWith("ts:") || id.startsWith("py:"); // languages whose IDs name the file: the package is its directory
+const byFile = id => !id.startsWith("java:") && !id.startsWith("go:"); // languages whose IDs name the file: the package is its directory
 const pkgOf = c => {
   let q = c.id.slice(c.id.indexOf(":") + 1);
   const i = q.lastIndexOf(".");
@@ -208,7 +208,10 @@ const base = (() => { // longest common prefix ending at a package boundary ("."
 const plabel = p => { if (!p) return "(default)"; if (p === ".") return L("(root)", "(루트)"); if (p === base || !base) return byFilePkgs ? p : p.split(/[./]/).pop(); return p.slice(base.length + 1); };
 
 function short(id) { // same shortening as the CLI
-  if (byFile(id)) return id.slice(id.lastIndexOf("/") + 1).replace(/^(ts|py):/, "").replace("#", "."); // client.UserService.getUser, models.py
+  if (byFile(id)) { // client.UserService.getUser, models.py; User.kt declaring User reads User.save, not User.User.save
+    const s = id.slice(id.lastIndexOf("/") + 1).replace(/^[a-z]+:/, "").replace("#", "."), dot = s.indexOf(".");
+    return dot > 0 && (s.slice(dot + 1) === s.slice(0, dot) || s.startsWith(s.slice(0, dot) + ".", dot + 1)) ? s.slice(dot + 1) : s;
+  }
   if (id.startsWith("go:")) { // Go: package name + declaration (web.Server.handle); file containers read as web/server.go
     let q = id.slice(3);
     const i = q.lastIndexOf("/");
@@ -240,7 +243,7 @@ const loc = (file, line) => file >= 0 ? `${D.files[file]}:${line}` : L("(library
 const fname = f => f >= 0 ? D.files[f].replace(/^.*?(src\/(main|test)\/[a-z]+\/)/, "").replace(base ? base.replace(/\./g, "/") + "/" : "", "") : "";
 const lib = id => { // library group of an external symbol
   if (byFile(id)) { // ts:pkg/@types/node.readFile, ts:lib/std.Array#map, py:lib/fastapi.FastAPI, py:std/os.path.join
-    const pth = id.slice(3).split("#")[0];
+    const pth = id.slice(id.indexOf(":") + 1).split("#")[0];
     if (/^(lib\/std|std\/|lib\/unknown)/.test(pth)) return "std";
     const rest = pth.replace(/^(pkg|lib)\//, "");
     return id.startsWith("py:") ? rest.split(".")[0] : rest.slice(0, rest.lastIndexOf(".") < 0 ? undefined : rest.lastIndexOf("."));

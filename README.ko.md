@@ -146,7 +146,7 @@ rintel check --format sarif > rintel.sarif     # 코드 스캐닝 대시보드�
 rintel impact --base origin/main --format md   # PR 코멘트용
 ```
 
-**보안 규칙**
+**보안 규칙** (Java, Go, TypeScript/JavaScript, Python에는 전부, 구문으로 읽는 언어에는 비밀값·자격증명·SQL 규칙)
 
 | 규칙 | 찾는 것 | 등급 | CWE |
 |---|---|---|---|
@@ -295,8 +295,16 @@ claude mcp add rintel -- rintel mcp
 | Go | Go 툴체인과 `go.mod` | 모듈 캐시 (`GOMODCACHE`) |
 | TypeScript, JavaScript, Vue | Node.js 18+ | 저장소의 `node_modules`. 컴파일러는 내장 |
 | Python | `python3` 3.8+ | 없음. 외부 패키지 import는 이름으로 기록 |
+| Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | 없음. 내장 tree-sitter로 구문을 읽음 |
 
 한 저장소에 여러 언어가 섞여 있어도 됩니다. 툴체인이 없는 언어는 경고와 함께 건너뜁니다.
+
+앞의 네 언어는 각 언어의 컴파일러로 해석하므로 호출 대상을 타입으로 압니다. 나머지 여덟 언어는 구문으로 읽습니다(내장
+tree-sitter 0.27.2와 미리 빌드된 문법). 이름은 범위 안의 선언, import, 필드·매개변수·변수에 선언된 타입, 저장소 함수에
+선언된 반환 타입으로 해석합니다. 받는 쪽의 타입을 코드에서 알 수 없으면, 그 이름의 메서드를 정의한 저장소 클래스가 셋
+이하일 때 그 클래스들로 연결하고 추정으로 표시합니다. 저장소 안에 선언이 없는 이름(표준 라이브러리, 외부 라이브러리)에
+대한 호출은 기록하지 않으므로, 아래 해석률은 저장소 안 호출만 잰 값입니다. 지표, 제어 흐름 순서도, 점검, 부채 등급은
+다른 언어와 똑같이 동작합니다.
 
 > [!TIP]
 > rintel은 아무것도 내려받지 않습니다. 라이브러리가 PC에 없으면 그 타입을 거치는 호출은 미해석으로 남고,
@@ -309,6 +317,22 @@ claude mcp add rintel -- rintel mcp
 | k8s.io/client-go | Go | 2,453 | 98.7% | 약 4초, 620MB |
 
 client-go 기준으로 변경 없는 재스캔은 0.3초, 파일 하나를 고친 뒤에는 약 1.5초입니다.
+
+구문으로 읽는 언어는 해당 언어 파일만 따로 측정했습니다(저장소에 JavaScript도 함께 있습니다).
+
+| 저장소 | 언어 | 파일 | 호출 해석률 | 그중 추정 | 전체 스캔 |
+|---|---|---|---|---|---|
+| spring-petclinic-kotlin | Kotlin | 39 | 100% | 2% | 0.8초 |
+| eShopOnWeb | C# | 254 | 99.5% | 10% | 0.7초 |
+| ripgrep | Rust | 105 | 95.6% | 13% | 1.5초 |
+| rails-realworld-example-app | Ruby | 50 | 100% | 4% | 0.4초 |
+| laravel-realworld-example-app | PHP | 107 | 99.6% | 61% | 1.1초 |
+| jq | C | 49 | 100% | 0% | 1.0초 |
+| leveldb | C++ | 132 | 98.7% | 9% | 0.9초 |
+| gitbucket | Scala | 269 | 96.7% | 23% | 16.1초 (JavaScript 527개 포함) |
+
+Spring 어노테이션은 Kotlin에서도 Java처럼 동작합니다. spring-petclinic-kotlin에서 엔드포인트 15개가 잡힙니다. Swift와
+Dart는 파일 수만 세고 아직 분석하지 않습니다. 이 tree-sitter 런타임용으로 빌드된 문법이 공개돼 있지 않기 때문입니다.
 
 ## 설정
 
@@ -415,12 +439,28 @@ Lombok과 컴파일러가 만든 멤버는 제외합니다. Java 밖에서 "클�
 </details>
 
 <details>
+<summary>Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala</summary>
+
+- 다루는 것: 클래스, 인터페이스, 트레이트, 구조체, enum, 모듈, object, 메서드, 생성자, 자유 함수, 필드와 프로퍼티,
+  상속과 오버라이드, [지원 언어](#지원-언어)에 적은 방식으로 해석한 호출·필드 사용·타입 사용, 어노테이션과 어트리뷰트,
+  지표와 제어 흐름.
+- Kotlin: 확장 함수는 받는 타입에, companion object는 그 클래스에 속합니다. C#: `using` 네임스페이스, 별칭, `base.`.
+  Rust: `impl` 블록과 트레이트, `Self::`, 모듈 경로. Ruby: `include`를 상위 타입으로, `attr_*`와 `@ivar` 필드,
+  `Class.new`. PHP: 네임스페이스, `use` 별칭, `$this->`, `self::`, `static::`, `parent::`. C++: 클래스 밖에서 정의한
+  메서드(`A::f`)는 클래스의 심볼 하나가 되고, C++처럼 보이는 `.h`는 C++로 읽습니다. Scala: companion object, case class,
+  Scala 3 문법, 괄호 없이 부르는 매개변수 없는 메서드.
+- 다루지 않는 것: 매크로(Rust, C, C++), 첫 번째 바운드 이상의 제네릭, Ruby·PHP의 동적 디스패치, Scala implicit과
+  `given`, C# 확장 메서드와 여러 파일로 나뉜 `partial` 클래스, 전처리기나 빌드만 만들어 내는 코드.
+
+</details>
+
+<details>
 <summary>그 밖의 것</summary>
 
 - **생성된 코드**(`build/generated*`, `target/generated-*`, `generated/`, `*.pb.go`, `*_gen.go`, `*.gen.ts`,
   `*_pb2.py`)는 호출 해석을 위해 분석하지만, 테스트 코드처럼 지표·점검·그래프에서는 기본으로 뺍니다(`--tests`
   또는 보고서의 체크박스로 포함).
-- **다른 언어**(Kotlin, C#, Rust 등)는 파일 수를 세어 "분석하지 않은 언어"로 표시합니다.
+- **다른 언어**(Swift, Dart)는 파일 수를 세어 "분석하지 않은 언어"로 표시합니다.
 - **후보 목록**("참조 없는 메서드", "테스트가 닿지 않는 클래스")은 정적 관계만으로 계산합니다.
   프레임워크·리플렉션·템플릿 호출은 보이지 않으므로 출발점으로만 쓰세요.
 - **플랫폼**: macOS에서 개발·검증했고 CI는 Linux에서 돕니다. Windows는 검증하지 않았습니다.
@@ -443,11 +483,13 @@ rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·Type
 | 어댑터 분리, Java 어댑터는 역할별 클래스로 | 2.3% | S | 13.5일 | 132 |
 | 기준을 넘는 함수 모두 분리 | 0.4% | S | 2.4일 | – |
 | 테스트되지 않은 코드에 테스트 추가, 룰 정밀화 | 0.1% | S | 3.4시간 | 40 |
+| tree-sitter로 8개 언어 추가 | 0.3% | S | 1.9일 | – |
 
 마지막 단계는 리팩터링만이 아니었습니다. `untested-class` 참고가 계기가 되어 MCP 도구 전체를 호출하는 테스트와 어댑터별
 자기 언어 단위 테스트를 추가했고, 룰 두 개를 고쳤습니다: 테스트가 호출을 따라 닿으면 테스트된 클래스로 보고, Go 소스
 파일끼리는 클래스 순환으로 세지 않습니다. 남은 항목은 보고서에 있습니다. 대부분 등급 계산에 들어가지 않는 큰 파일이고,
-순환 두 개는 설계 그대로입니다(그래프의 노드와 간선).
+순환 두 개는 설계 그대로입니다(그래프의 노드와 간선). 그 뒤에 추가한 tree-sitter 어댑터가 새 핫스팟(호출 해석, 순서도
+생성)을 만들었고, 다음에 나눌 대상입니다.
 
 ## 로드맵
 
@@ -456,7 +498,9 @@ rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·Type
 - [ ] `--vulns`: Java 전이 의존성, yarn·pnpm 잠금 파일
 - [ ] MyBatis 매퍼 XML과 JPA 엔티티
 - [ ] Windows 검증
-- [ ] 언어 추가 (Kotlin부터)
+- [x] Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 구문 분석
+- [ ] Swift, Dart (내장 tree-sitter 런타임용 문법이 아직 공개되지 않음)
+- [ ] Kotlin(Gradle 캐시의 Kotlin 컴파일러)과 C#(Roslyn)의 컴파일러 수준 해석
 
 ## 기여
 

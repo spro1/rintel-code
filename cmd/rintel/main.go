@@ -62,7 +62,8 @@ func usage() string {
 A symbol can be written the way rintel prints it: UserService.createUser, UserService.createUser(String),
 "new User(String)", or a full ID. Unmarked results are facts from static analysis; "~inferred" marks a guess and names its rule.
 
-Languages: Java (Spring, Lombok), Go, TypeScript/JavaScript (React, Vue), Python. Run it anywhere inside a repository.
+Languages: Java (Spring, Lombok), Go, TypeScript/JavaScript (React, Vue), Python; and, from syntax only, Kotlin, C#,
+Rust, Ruby, PHP, C, C++ and Scala. Run it anywhere inside a repository.
 flags: -C <dir> repository root   --format text|json   --lang en|ko   --no-scan   --depth 1..3
 exit codes: 0 ok, 1 symbol not found or check failed, 2 usage error, 3 analysis error`,
 		`rintel - 이 저장소에서 누가 무엇을 호출하는지 근거와 함께 알려줍니다
@@ -87,7 +88,8 @@ exit codes: 0 ok, 1 symbol not found or check failed, 2 usage error, 3 analysis 
 심볼은 rintel이 출력하는 형태 그대로 쓸 수 있습니다: UserService.createUser, UserService.createUser(String),
 "new User(String)", 또는 전체 ID. 표시가 없는 결과는 정적 분석으로 확정된 사실이고, "~추정"은 추론이며 사용한 규칙을 함께 보여줍니다.
 
-지원 언어: Java(Spring, Lombok), Go, TypeScript/JavaScript(React, Vue), Python. 저장소 안 어디에서든 실행할 수 있습니다.
+지원 언어: Java(Spring, Lombok), Go, TypeScript/JavaScript(React, Vue), Python. 구문 분석으로 Kotlin, C#, Rust, Ruby, PHP,
+C, C++, Scala도 읽습니다. 저장소 안 어디에서든 실행할 수 있습니다.
 플래그: -C <디렉터리> 저장소 루트   --format text|json   --lang en|ko   --no-scan   --depth 1..3
 종료 코드: 0 정상, 1 심볼 없음 또는 점검 실패, 2 사용법 오류, 3 분석 오류`)
 }
@@ -355,8 +357,8 @@ func openRepo() *Q {
 	if _, err := os.Stat(filepath.Join(opt.root, ".ri", "cache", "index.db")); err != nil && opt.cmd != "mcp" && !hasSources(opt.root) {
 		abs, _ := filepath.Abs(opt.root)
 		found := otherSources(opt.root)
-		die(3, fmt.Sprintf(tr("nothing to analyze under %s: rintel reads Java, Go, TypeScript/JavaScript (and Vue) and Python.%s Run it in a repository root, or pass -C <dir>.",
-			"%s 아래에 분석할 소스가 없습니다. rintel은 Java, Go, TypeScript/JavaScript(Vue 포함), Python을 분석합니다.%s 저장소 루트에서 실행하거나 -C <디렉터리>를 지정하세요."), abs, found))
+		die(3, fmt.Sprintf(tr("nothing to analyze under %s: rintel reads Java, Go, TypeScript/JavaScript (and Vue), Python, Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala.%s Run it in a repository root, or pass -C <dir>.",
+			"%s 아래에 분석할 소스가 없습니다. rintel은 Java, Go, TypeScript/JavaScript(Vue 포함), Python, Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala를 분석합니다.%s 저장소 루트에서 실행하거나 -C <디렉터리>를 지정하세요."), abs, found))
 	}
 	displayRoot = opt.root
 	db, err := openDB(opt.root)
@@ -687,7 +689,7 @@ func searchRows(r *SearchResult) [][2]string {
 func doctor() {
 	doctorHave("git") // optional: without it scans just carry no commit
 	usable := 0
-	for _, ready := range []func() bool{doctorJava, doctorGo, doctorTypeScript, doctorPython} {
+	for _, ready := range []func() bool{doctorJava, doctorGo, doctorTypeScript, doctorPython, doctorTree} {
 		if ready() {
 			usable++
 		}
@@ -757,6 +759,19 @@ func doctorPython() bool {
 	return true
 }
 
+func doctorTree() bool {
+	if !doctorHave("node") {
+		fmt.Println("--   " + tr("Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala analysis unavailable: needs Node.js 18+", "Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 분석 불가: Node.js 18 이상이 필요합니다"))
+		return false
+	}
+	if _, err := treeAdapterDir(); err != nil {
+		fmt.Println("FAIL tree-sitter: " + err.Error())
+		return false
+	}
+	fmt.Println("ok   " + tr("Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala analysis ready, from syntax (bundled tree-sitter 0.27.2)", "Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 구문 분석 가능 (내장 tree-sitter 0.27.2)"))
+	return true
+}
+
 // otherSources names the languages found that rintel does not analyze, so "nothing to analyze" is not a dead end.
 func otherSources(root string) string {
 	counts := map[string]int{}
@@ -794,9 +809,13 @@ func handlerLabel(id string) string {
 // short drops the language prefix and the package: text output is for reading, JSON keeps full IDs.
 // Everything short prints is accepted back by Q.resolve.
 func short(id string) string {
-	if strings.HasPrefix(id, "ts:") || strings.HasPrefix(id, "py:") { // file name + declaration: client.UserService.getUser, models.py
-		s := id[3:]
-		return strings.Replace(s[strings.LastIndex(s, "/")+1:], "#", ".", 1)
+	if fileScoped(id) { // file name + declaration: client.UserService.getUser, models.py
+		s := id[strings.Index(id, ":")+1:]
+		s = strings.Replace(s[strings.LastIndex(s, "/")+1:], "#", ".", 1)
+		if file, rest, ok := strings.Cut(s, "."); ok && (rest == file || strings.HasPrefix(rest, file+".")) { // User.kt declaring User: User.save, not User.User.save
+			return rest
+		}
+		return s
 	}
 	if strings.HasPrefix(id, "go:") {
 		return shortGo(id[3:])

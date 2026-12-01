@@ -1,0 +1,4 @@
+{
+  "name": "acme/phpdemo",
+  "autoload": { "psr-4": { "App\\": "src/" } }
+}

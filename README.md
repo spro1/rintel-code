@@ -147,7 +147,8 @@ rintel check --format sarif > rintel.sarif     # for a code-scanning dashboard
 rintel impact --base origin/main --format md   # a pull-request comment
 ```
 
-**Security rules**
+**Security rules** (all of them in Java, Go, TypeScript/JavaScript and Python; in the syntax-read languages, the
+secret, credential and SQL rules)
 
 | Rule | Finds | Level | CWE |
 |---|---|---|---|
@@ -302,8 +303,18 @@ Every response carries a `scan` block. When `scan.stale` is true the working tre
 | Go | the Go toolchain and a `go.mod` | the module cache (`GOMODCACHE`) |
 | TypeScript, JavaScript, Vue | Node.js 18+ | the repository's `node_modules`; the compiler is bundled |
 | Python | `python3` 3.8+ | nothing: third-party imports are recorded by name |
+| Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | nothing: read from syntax, with a bundled tree-sitter |
 
 A repository may mix languages. A language whose toolchain is missing is skipped with a warning.
+
+The first four languages are resolved by their own compilers, so a call's target is known from its types. The other
+eight are read from their syntax (tree-sitter 0.27.2 and prebuilt grammars, bundled): a name resolves through the
+declarations in scope, the imports, the declared types of fields, parameters and variables, and the declared return
+types of repository functions. When the receiver's type cannot be read off the code, a call is linked to the
+repository classes that define a method of that name if there are at most three, marked as inferred. Calls to names
+nothing in the repository declares (the standard library, other libraries) are not recorded, so the resolution rate
+below measures repository calls only. Metrics, control-flow charts, checks and the debt grade work the same as for
+the other languages.
 
 > [!TIP]
 > rintel downloads nothing. If a library is not on the machine, calls through its types stay unresolved and
@@ -316,6 +327,22 @@ A repository may mix languages. A language whose toolchain is missing is skipped
 | k8s.io/client-go | Go | 2,453 | 98.7% | about 4 s, 620 MB |
 
 On client-go a rescan with no changes takes 0.3 seconds, and about 1.5 seconds after editing one file.
+
+The syntax-read languages, measured on the files of that language only (the repositories also hold JavaScript):
+
+| Repository | Language | Files | Calls resolved | Of those, inferred | Full scan |
+|---|---|---|---|---|---|
+| spring-petclinic-kotlin | Kotlin | 39 | 100% | 2% | 0.8 s |
+| eShopOnWeb | C# | 254 | 99.5% | 10% | 0.7 s |
+| ripgrep | Rust | 105 | 95.6% | 13% | 1.5 s |
+| rails-realworld-example-app | Ruby | 50 | 100% | 4% | 0.4 s |
+| laravel-realworld-example-app | PHP | 107 | 99.6% | 61% | 1.1 s |
+| jq | C | 49 | 100% | 0% | 1.0 s |
+| leveldb | C++ | 132 | 98.7% | 9% | 0.9 s |
+| gitbucket | Scala | 269 | 96.7% | 23% | 16.1 s (with 527 JavaScript files) |
+
+Spring annotations work in Kotlin as in Java: spring-petclinic-kotlin shows its 15 endpoints. Swift and Dart are
+counted but not analyzed yet: no grammar built for this tree-sitter runtime is published.
 
 ## Configuration
 
@@ -425,12 +452,30 @@ top-level declarations of one file, and a "package" is a Go package or a directo
 </details>
 
 <details>
+<summary>Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala</summary>
+
+- Covered: classes, interfaces, traits, structs, enums, modules and objects; methods, constructors and free
+  functions; fields and properties; inheritance and overrides; calls, field uses and type uses, resolved as described
+  under [Languages](#languages); annotations and attributes; metrics and control flow.
+- Kotlin: extension functions belong to their receiver type, companion objects to their class. C#: `using`
+  namespaces, aliases, `base.`. Rust: `impl` blocks and traits, `Self::`, module paths. Ruby: `include` as a
+  supertype, `attr_*` and `@ivar` fields, `Class.new`. PHP: namespaces, `use` aliases, `$this->`, `self::`,
+  `static::`, `parent::`. C++: a method defined outside its class (`A::f`) is one symbol with the class; a `.h`
+  that reads like C++ is parsed as C++. Scala: companion objects, case classes, Scala 3 syntax, parameterless
+  methods called without parentheses.
+- Not modelled: macros (Rust, C, C++), generics beyond their first bound, Ruby and PHP dynamic dispatch, Scala
+  implicits and `given`, C# extension methods and `partial` classes split across files, code that only the
+  preprocessor or the build would produce.
+
+</details>
+
+<details>
 <summary>Everything else</summary>
 
 - **Generated code** (`build/generated*`, `target/generated-*`, `generated/`, `*.pb.go`, `*_gen.go`, `*.gen.ts`,
   `*_pb2.py`) is analyzed so calls into it resolve, but like test code it is left out of metrics, checks and graphs
   unless asked for (`--tests`, or the checkbox in the report).
-- **Other languages** (Kotlin, C#, Rust and so on) are counted and reported as not analyzed.
+- **Other languages** (Swift, Dart) are counted and reported as not analyzed.
 - **Candidate lists** ("unreferenced methods", "no test touches") come from static relations only. Framework,
   reflection and template calls are invisible, so treat them as starting points.
 - **Platforms**: developed and tested on macOS; CI runs on Linux. Windows is untested.
@@ -453,11 +498,13 @@ against the previous binary so no output changed, moved the grade like this:
 | Adapters split, the Java adapter into focused classes | 2.3% | S | 13.5 days | 132 |
 | Everything over the limits split | 0.4% | S | 2.4 days | – |
 | Untested code tested, rules made more precise | 0.1% | S | 3.4 hours | 40 |
+| Eight languages added through tree-sitter | 0.3% | S | 1.9 days | – |
 
 The last step was not only refactoring. The `untested-class` notes it raised led to a test that calls every MCP tool
 and to unit tests for each adapter in its own language, and to two rule changes: a class counts as tested when a test
 reaches it through calls, and Go source files no longer form class cycles. What remains is listed in the report:
-mostly large files, which the grade does not count, and two cycles that are the design (a graph's nodes and edges).
+mostly large files, which the grade does not count, and two cycles that are the design (a graph's nodes and edges). The tree-sitter adapter added after that brought its
+own hotspots (call resolution, the flow builder), which are the next to split.
 
 ## Roadmap
 
@@ -466,7 +513,9 @@ mostly large files, which the grade does not count, and two cycles that are the 
 - [ ] `--vulns`: transitive Java dependencies, yarn and pnpm locks
 - [ ] MyBatis mapper XML and JPA entities
 - [ ] Windows verification
-- [ ] More languages (Kotlin first)
+- [x] Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala, from syntax
+- [ ] Swift and Dart (no grammar is published for the bundled tree-sitter runtime yet)
+- [ ] Compiler-level resolution for Kotlin (the Kotlin compiler from the Gradle cache) and C# (Roslyn)
 
 ## Contributing
 

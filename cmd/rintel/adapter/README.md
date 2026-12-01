@@ -8,6 +8,43 @@ One adapter per language family. Each reads source files and writes the same JSO
 | `../goadapter.go` | Go | in-process (`go/parser`, `go/types`) |
 | `ts-adapter.js` | TypeScript, JavaScript, Vue | the user's Node.js and the bundled TypeScript compiler |
 | `py_adapter.py` | Python | the user's `python3` (`ast` only, run with `-I`) |
+| `tree-adapter.js` + `tree/*.js` | Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala (syntax only) | the user's Node.js and the bundled web-tree-sitter with prebuilt grammars |
+
+## Bundled third-party code: web-tree-sitter 0.27.2 and grammars
+
+`tree-sitter-0.27.2.tar.gz` contains, unmodified, `web-tree-sitter.cjs` and `web-tree-sitter.wasm` from the npm package
+`web-tree-sitter@0.27.2`, and the `tree-sitter-<language>.wasm` file shipped in each grammar's npm package, renamed to
+`grammars/<language>.wasm`. All are MIT-licensed; their `LICENSE` files are under `licenses/`. `manifest.json` lists
+each package with the SHA-256 of the npm tarball it came from:
+
+| Grammar | npm package |
+|---|---|
+| c | `tree-sitter-c@0.24.1` |
+| cpp | `tree-sitter-cpp@0.23.4` |
+| c_sharp | `tree-sitter-c-sharp@0.24.0` |
+| rust | `tree-sitter-rust@0.24.0` |
+| ruby | `tree-sitter-ruby@0.23.1` |
+| php | `tree-sitter-php@0.24.2` |
+| scala | `tree-sitter-scala@0.24.0` |
+| kotlin | `@tree-sitter-grammars/tree-sitter-kotlin@1.1.0` |
+
+Swift and Dart are not included: no grammar built for this runtime's module format is published (the ones in older
+bundles target web-tree-sitter 0.20 and fail to load here).
+
+To rebuild the archive:
+
+```sh
+npm pack web-tree-sitter@0.27.2 tree-sitter-c@0.24.1 tree-sitter-cpp@0.23.4 tree-sitter-c-sharp@0.24.0 \
+  tree-sitter-rust@0.24.0 tree-sitter-ruby@0.23.1 tree-sitter-php@0.24.2 tree-sitter-scala@0.24.0 \
+  @tree-sitter-grammars/tree-sitter-kotlin@1.1.0      # compare each tarball's SHA-256 with manifest.json
+mkdir -p tree-sitter/grammars tree-sitter/licenses
+# from web-tree-sitter: web-tree-sitter.cjs, web-tree-sitter.wasm -> tree-sitter/, LICENSE -> licenses/web-tree-sitter-LICENSE
+# from each grammar: tree-sitter-<l>.wasm -> grammars/<l>.wasm, LICENSE -> licenses/<l>-LICENSE
+COPYFILE_DISABLE=1 tar -czf tree-sitter-0.27.2.tar.gz tree-sitter
+```
+
+Upgrading means replacing the archive and the `//go:embed` line in `../adapters.go`. A grammar must be built for the
+runtime's ABI (web-tree-sitter 0.25+ loads ABI 13 to 15); check that it loads before bundling it.
 
 ## Bundled third-party code: TypeScript 5.9.3
 

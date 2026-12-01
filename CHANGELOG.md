@@ -7,6 +7,14 @@ may change behavior.
 
 ### Added
 
+- Eight more languages, read from their syntax with a bundled tree-sitter (web-tree-sitter 0.27.2 and prebuilt MIT
+  grammars): Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala. Names resolve through declarations, imports, declared
+  types and the return types of repository functions; the rest is marked as inferred or left unrecorded. Metrics,
+  control-flow charts, checks, the debt grade, impact and the report work as for the other languages; Spring
+  annotations in Kotlin give endpoints. Needs Node.js. Measured on eight open-source projects: 95.6 to 100% of
+  repository calls resolve.
+- The secret, credential and SQL-concatenation rules run on those languages too.
+
 - Technical debt ratio and grade (S/A/B/C/D) for the whole repository, from methods and classes over the limits,
   packages depending on each other both ways and the other findings: the last line of `rintel check`, `debt` in its
   JSON, and a card with the parts and the hotspots on the report's overview. Minutes per line in `.ri/config.json`

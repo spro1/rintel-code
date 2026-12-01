@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	_ "embed"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,6 +30,27 @@ var tsCompilerArchive []byte
 //go:embed adapter/py_adapter.py
 var pyAdapterSrc []byte
 
+// The tree-sitter adapter reads the languages without a compiler adapter: its core, one module per language, and
+// the web-tree-sitter runtime with the prebuilt grammars (adapter/README.md says where each comes from).
+//
+//go:embed adapter/tree-adapter.js adapter/tree/*.js adapter/tree-sitter-0.27.2.tar.gz
+var treeAdapterFS embed.FS
+
+// treeAdapterKey names this version of the tree-sitter adapter: its cache directory and part of the scan version.
+var treeAdapterKey = func() string {
+	var all []byte
+	for _, f := range []string{"tree-adapter.js", "tree-sitter-0.27.2.tar.gz"} {
+		b, _ := treeAdapterFS.ReadFile("adapter/" + f)
+		all = append(all, b...)
+	}
+	langs, _ := treeAdapterFS.ReadDir("adapter/tree")
+	for _, e := range langs {
+		b, _ := treeAdapterFS.ReadFile("adapter/tree/" + e.Name())
+		all = append(append(all, e.Name()...), b...)
+	}
+	return hashOf(all)[:12]
+}()
+
 // family groups languages that one adapter handles together.
 func family(lang string) string {
 	switch lang {
@@ -37,6 +58,8 @@ func family(lang string) string {
 		return "ts"
 	case "python":
 		return "py"
+	case "kotlin", "csharp", "rust", "ruby", "php", "c", "cpp", "scala":
+		return "tree"
 	}
 	return lang
 }
@@ -58,7 +81,7 @@ func tsAdapterDir() (string, error) {
 	if fileExists(filepath.Join(dir, ".ready")) {
 		return dir, nil
 	}
-	if err := tsUnpackCompiler(dir); err != nil {
+	if err := unpackArchive(tsCompilerArchive, dir); err != nil {
 		return "", err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "ts-adapter.js"), tsAdapterSrc, 0o644); err != nil {
@@ -67,9 +90,48 @@ func tsAdapterDir() (string, error) {
 	return dir, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
 }
 
-// tsUnpackCompiler extracts the embedded compiler archive into dir.
-func tsUnpackCompiler(dir string) error {
-	gz, err := gzip.NewReader(bytes.NewReader(tsCompilerArchive))
+// treeAdapterDir unpacks the tree-sitter adapter, its language modules, the runtime and the grammars once per version.
+func treeAdapterDir() (string, error) {
+	dir, err := cacheDir("tree-" + treeAdapterKey)
+	if err != nil {
+		return "", err
+	}
+	if fileExists(filepath.Join(dir, ".ready")) {
+		return dir, nil
+	}
+	archive, _ := treeAdapterFS.ReadFile("adapter/tree-sitter-0.27.2.tar.gz")
+	if err := unpackArchive(archive, dir); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "langs"), 0o755); err != nil {
+		return "", err
+	}
+	src, _ := treeAdapterFS.ReadFile("adapter/tree-adapter.js")
+	if err := os.WriteFile(filepath.Join(dir, "tree-adapter.js"), src, 0o644); err != nil {
+		return "", err
+	}
+	langs, _ := treeAdapterFS.ReadDir("adapter/tree")
+	for _, e := range langs {
+		b, _ := treeAdapterFS.ReadFile("adapter/tree/" + e.Name())
+		if err := os.WriteFile(filepath.Join(dir, "langs", e.Name()), b, 0o644); err != nil {
+			return "", err
+		}
+	}
+	return dir, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
+}
+
+func treeAdapter(root string, files, emit []string) ([]irLine, error) {
+	dir, err := treeAdapterDir()
+	if err != nil {
+		return nil, err
+	}
+	return runProcess("tree-sitter", map[string]any{"protocol": 1, "root": root, "files": files, "emit": emit},
+		"node", "--max-old-space-size=4096", filepath.Join(dir, "tree-adapter.js"))
+}
+
+// unpackArchive extracts an embedded gzipped tar into dir.
+func unpackArchive(archive []byte, dir string) error {
+	gz, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {
 		return err
 	}
@@ -183,7 +245,7 @@ func pyAdapter(root string, files, emit []string) ([]irLine, error) {
 // toolchains reports which adapters can run here. Analysis of one language never depends on another's toolchain.
 func toolchains() map[string]bool {
 	have := func(bin string) bool { _, err := exec.LookPath(bin); return err == nil }
-	return map[string]bool{"java": have("java") && have("javac"), "go": have("go"), "ts": have("node"), "py": have("python3")}
+	return map[string]bool{"java": have("java") && have("javac"), "go": have("go"), "ts": have("node"), "py": have("python3"), "tree": have("node")}
 }
 
 var toolchainHelp = map[string]string{
@@ -191,4 +253,5 @@ var toolchainHelp = map[string]string{
 	"go":   "Go files were not analyzed: the Go toolchain is not on PATH",
 	"ts":   "TypeScript/JavaScript files were not analyzed: node is not on PATH",
 	"py":   "Python files were not analyzed: python3 is not on PATH",
+	"tree": "Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala files were not analyzed: node is not on PATH",
 }

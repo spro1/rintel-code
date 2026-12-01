@@ -139,6 +139,13 @@ func secLang(path string) string {
 		return "conf"
 	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue":
 		return "js"
+	case ".rb":
+		return "rb"
+	case ".php":
+		return "php"
+	}
+	if analyzedLanguages[strings.ToLower(filepath.Ext(path))] != "" { // the syntax-read languages: only the rules that fit every language
+		return "other"
 	}
 	return ""
 }
@@ -263,7 +270,7 @@ func secJoinTemplate(lines []string, n int, inTemplate bool, lang string) (strin
 
 func secComment(line, lang string) bool {
 	t := strings.TrimSpace(line)
-	return strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || ((lang == "py" || lang == "conf") && strings.HasPrefix(t, "#"))
+	return strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || ((lang == "py" || lang == "conf" || lang == "rb" || lang == "php") && strings.HasPrefix(t, "#"))
 }
 
 // ruleFix says how to fix what a rule reports, in English and Korean. It is what a developer or an AI agent acts on.

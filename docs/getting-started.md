@@ -1,8 +1,8 @@
 # Getting started
 
 Ten minutes from install to your first answers. The examples use
-[spring-petclinic](https://github.com/spring-projects/spring-petclinic); any Java, Go, TypeScript/JavaScript or
-Python repository works the same way.
+[spring-petclinic](https://github.com/spring-projects/spring-petclinic); any repository in a language rintel reads (Java, Go,
+TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala) works the same way.
 
 [한국어](ko/getting-started.md) · [All guides](README.md)
 

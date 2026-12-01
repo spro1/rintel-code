@@ -59,22 +59,26 @@ type srcFile struct {
 
 // analyzed reports whether rintel has an adapter for the language.
 func analyzed(lang string) bool {
-	switch lang {
-	case "java", "go", "typescript", "javascript", "vue", "python":
-		return true
+	for _, l := range analyzedLanguages {
+		if l == lang {
+			return true
+		}
 	}
 	return false
 }
 
 // Languages that are recognized but not analyzed are only counted, so the report can say what it did not look at.
-var otherLanguages = map[string]string{".kt": "kotlin", ".kts": "kotlin", ".rs": "rust", ".c": "c", ".h": "c", ".cc": "c++", ".cpp": "c++", ".hpp": "c++",
-	".cs": "c#", ".rb": "ruby", ".php": "php", ".scala": "scala", ".swift": "swift", ".dart": "dart"}
+var otherLanguages = map[string]string{".swift": "swift", ".dart": "dart"}
 
 var buildFiles = map[string]bool{"build.gradle": true, "build.gradle.kts": true, "pom.xml": true, "go.mod": true, "package.json": true, "tsconfig.json": true, "pyproject.toml": true}
 
 // analyzedLanguages maps the extensions of the languages rintel has an adapter for.
 var analyzedLanguages = map[string]string{".java": "java", ".go": "go", ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript",
-	".cts": "typescript", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".vue": "vue", ".py": "python"}
+	".cts": "typescript", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".vue": "vue", ".py": "python",
+	// the tree-sitter adapter: syntax only, names resolved by declarations, imports and declared types
+	".kt": "kotlin", ".kts": "kotlin", ".cs": "csharp", ".rs": "rust", ".rb": "ruby", ".php": "php", ".scala": "scala", ".sc": "scala",
+	// .h is C here; the adapter reads a header that looks like C++ as C++
+	".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".hxx": "cpp"}
 
 func langOf(name string) string {
 	if buildFiles[name] {
@@ -752,6 +756,8 @@ func (s *scanRun) runAdapterFor(a *adapterGroups, fam, m string, g *fileGroup) (
 		return tsAdapter(s.root, filepath.Join(s.root, m), g.all, g.emit)
 	case "py":
 		return pyAdapter(s.root, g.all, g.emit)
+	case "tree":
+		return treeAdapter(s.root, g.all, g.emit)
 	}
 	return nil, nil
 }
@@ -1052,7 +1058,7 @@ func scanVersion(root string) (version string, cp []string, tools map[string]boo
 	}
 	cp, cpKey := classpath(root)
 	tools = toolchains()
-	version = hashOf(adapterSrc)[:12] + ":" + cpKey + ":" + goAdapterVersion + ":" + hashOf(append(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...), pyAdapterSrc...))[:12]
+	version = hashOf(adapterSrc)[:12] + ":" + cpKey + ":" + goAdapterVersion + ":" + hashOf(append(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...), pyAdapterSrc...))[:12] + ":" + treeAdapterKey
 	for _, k := range sortedKeys(tools) { // a toolchain appearing later must trigger a rescan of what it could not do before
 		version += fmt.Sprintf(":%s=%t", k, tools[k])
 	}

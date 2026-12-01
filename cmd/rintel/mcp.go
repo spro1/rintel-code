@@ -100,7 +100,7 @@ func tool[In, Out any](s *mcp.Server, name, desc string, readOnly bool, fn func(
 }
 
 // mcpInstructions is shown to the agent for the whole session: when these tools beat text search.
-const mcpInstructions = "Static analysis of this repository (Java, Go, TypeScript/JavaScript, Python). " +
+const mcpInstructions = "Static analysis of this repository (Java, Go, TypeScript/JavaScript, Python; Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala from syntax only). " +
 	"Before you answer who calls or uses a function, method, class or field, whether something can be deleted, renamed or changed safely, " +
 	"or what a change affects, call get_neighbors (direction=in) or analyze_impact instead of searching the text: " +
 	"they resolve overloads, interfaces and dependency injection, and tell production code from tests. " +
