@@ -1,0 +1,41 @@
+name: release
+# Pushing a tag v* tests the tagged commit, builds the archives for every supported system (make dist) and publishes them
+# with their SHA-256 sums as a GitHub release of that tag.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+# Actions are pinned to commits, not tags: a tag can be moved to different code. Update the hash and the version comment together.
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # git describe needs the tags
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: go vet ./...
+      - run: go test ./...
+      - name: third-party notices are up to date
+        run: make notices && git diff --exit-code THIRD_PARTY_NOTICES
+      - run: make dist VERSION=${{ github.ref_name }}
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --title "$TAG" --notes "See CHANGELOG.md for what changed. Verify a download with: sha256sum -c checksums.txt --ignore-missing"
