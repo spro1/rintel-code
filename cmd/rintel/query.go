@@ -72,12 +72,21 @@ func (q *Q) scanInfo() (ScanInfo, error) {
 	if err != nil {
 		return s, err
 	}
-	// staleness by mtime+size only: cheap enough to run on every query
+	if s.StaleFiles, err = q.staleFiles(s.ID); err != nil {
+		return s, err
+	}
+	current, _, _ := scanVersion(q.root)
+	s.Stale = s.StaleFiles > 0 || s.Commit != gitOut(q.root, "rev-parse", "HEAD") || madeBy != current // also after rintel itself was upgraded
+	return s, nil
+}
+
+// staleFiles counts files added, changed or removed since the scan; by mtime+size only: cheap enough to run on every query
+func (q *Q) staleFiles(scan int64) (int, error) {
 	type stat struct{ mtime, size int64 }
 	known := map[string]stat{}
-	rows, err := q.db.Query(`SELECT path, mtime, size FROM files WHERE scan_id=?`, s.ID)
+	rows, err := q.db.Query(`SELECT path, mtime, size FROM files WHERE scan_id=?`, scan)
 	if err != nil {
-		return s, err
+		return 0, err
 	}
 	for rows.Next() {
 		var p string
@@ -87,22 +96,20 @@ func (q *Q) scanInfo() (ScanInfo, error) {
 	}
 	rows.Close()
 	cfg := loadConfig(q.root)
+	stale := 0
 	walk(q.root, func(rel string, info fs.FileInfo) error {
 		if cfg.excluded(rel) {
 			return nil
 		}
 		if st, ok := known[rel]; !ok || st.mtime != info.ModTime().UnixNano() || st.size != info.Size() {
 			if ok || info.Size() <= maxFileSize {
-				s.StaleFiles++
+				stale++
 			}
 		}
 		delete(known, rel)
 		return nil
 	})
-	s.StaleFiles += len(known)
-	current, _, _ := scanVersion(q.root)
-	s.Stale = s.StaleFiles > 0 || s.Commit != gitOut(q.root, "rev-parse", "HEAD") || madeBy != current // also after rintel itself was upgraded
-	return s, nil
+	return stale + len(known), nil
 }
 
 func page(limit int, cursor string) (int, int) {
@@ -195,17 +202,31 @@ func (q *Q) resolve(scan int64, ref string) ([]string, error) {
 	if len(ref) > 1000 { // no symbol is this long; a pattern built from it would only strain the database
 		return nil, &notFoundError{Ref: ref[:60] + "…"}
 	}
-	name, sig := strings.TrimSpace(ref), ""
+	name, sig := refName(ref)
+	if name == "" {
+		return nil, &notFoundError{Ref: ref}
+	}
+	ids, err := q.resolveName(scan, name, sig)
+	if err != nil || len(ids) > 0 {
+		return ids, err
+	}
+	return nil, q.notFound(scan, ref, name)
+}
+
+// refName splits a reference into the FQN it names and an optional parameter signature.
+func refName(ref string) (name, sig string) {
+	name = strings.TrimSpace(ref)
 	if i := strings.Index(name, "("); i >= 0 {
 		name, sig = name[:i], strings.ReplaceAll(name[i:], " ", "")
 	}
 	if strings.HasPrefix(name, "new ") {
 		name = strings.TrimSpace(name[4:]) + ".<init>"
 	}
-	name = strings.Replace(name[strings.Index(name, ":")+1:], "#", ".", 1)
-	if name == "" {
-		return nil, &notFoundError{Ref: ref}
-	}
+	return strings.Replace(name[strings.Index(name, ":")+1:], "#", ".", 1), sig
+}
+
+// resolveName returns the IDs whose FQN is name, else those it is a suffix of; at most 20.
+func (q *Q) resolveName(scan int64, name, sig string) ([]string, error) {
 	// a suffix may start after a dot (Java packages, members) or a slash (Go import paths: web.Server.handle)
 	rows, err := q.db.Query(`SELECT id, fqn FROM symbols WHERE scan_id=? AND (fqn=? OR fqn LIKE ? ESCAPE '\' OR fqn LIKE ? ESCAPE '\') ORDER BY external, id LIMIT 1000`,
 		scan, name, "%."+likeEscaper.Replace(name), "%/"+likeEscaper.Replace(name))
@@ -231,45 +252,53 @@ func (q *Q) resolve(scan int64, ref string) ([]string, error) {
 	if len(ids) == 0 {
 		ids = suffix
 	}
-	if len(ids) > 20 {
-		ids = ids[:20]
-	}
-	if len(ids) > 0 {
-		return ids, nil
-	}
-	// Suggest by the last name segment: an empty answer teaches nothing.
+	return ids[:min(len(ids), 20)], nil
+}
+
+// notFound suggests symbols by the last name segment: an empty answer teaches nothing.
+func (q *Q) notFound(scan int64, ref, name string) *notFoundError {
 	last := name[strings.LastIndex(name, ".")+1:]
 	nf := &notFoundError{Ref: ref}
-	hint := func(where string, arg any) {
-		rows, err := q.db.Query(`SELECT id FROM symbols WHERE scan_id=? AND external=0 AND `+where+` ORDER BY (type='class') DESC, length(fqn), id LIMIT 5`, scan, arg)
-		if err != nil {
-			return
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var id string
-			rows.Scan(&id)
-			nf.Hints = append(nf.Hints, id)
-		}
-	}
-	hint(`name LIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(last)+"%")
+	nf.Hints = q.resolveHints(scan, `name LIKE ? ESCAPE '\'`, "%"+likeEscaper.Replace(last)+"%")
 	if len(nf.Hints) == 0 { // a typo: closest declared name within two edits
-		best, bestDist := "", 3
-		if rows, err := q.db.Query(`SELECT DISTINCT name FROM symbols WHERE scan_id=? AND external=0 AND abs(length(name)-?)<=2`, scan, len(last)); err == nil {
-			for rows.Next() {
-				var n string
-				rows.Scan(&n)
-				if d := editDistance(strings.ToLower(n), strings.ToLower(last)); d < bestDist {
-					best, bestDist = n, d
-				}
-			}
-			rows.Close()
-		}
-		if best != "" {
-			hint(`name=?`, best)
+		if best := q.closestName(scan, last); best != "" {
+			nf.Hints = q.resolveHints(scan, `name=?`, best)
 		}
 	}
-	return nil, nf
+	return nf
+}
+
+func (q *Q) resolveHints(scan int64, where string, arg any) []string {
+	rows, err := q.db.Query(`SELECT id FROM symbols WHERE scan_id=? AND external=0 AND `+where+` ORDER BY (type='class') DESC, length(fqn), id LIMIT 5`, scan, arg)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var hints []string
+	for rows.Next() {
+		var id string
+		rows.Scan(&id)
+		hints = append(hints, id)
+	}
+	return hints
+}
+
+// closestName is the declared name nearest to last within two edits, "" if none.
+func (q *Q) closestName(scan int64, last string) string {
+	best, bestDist := "", 3
+	rows, err := q.db.Query(`SELECT DISTINCT name FROM symbols WHERE scan_id=? AND external=0 AND abs(length(name)-?)<=2`, scan, len(last))
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		rows.Scan(&n)
+		if d := editDistance(strings.ToLower(n), strings.ToLower(last)); d < bestDist {
+			best, bestDist = n, d
+		}
+	}
+	return best
 }
 
 func editDistance(a, b string) int {
@@ -370,88 +399,113 @@ func (q *Q) Neighbors(ref, direction string, depth int, relation string, limit i
 	depth = min(max(depth, 1), 3)
 	var expanded []string
 	if relation == "calls" { // "who calls this class" means: who calls any of its members
-		var out []string
-		for _, id := range roots {
-			var members []string
-			if rows, err := q.db.Query(`SELECT m.id FROM symbols c JOIN symbols m ON m.scan_id=c.scan_id AND m.parent=c.id AND m.type IN ('method','constructor')
-				WHERE c.scan_id=? AND c.id=? AND c.type='class' ORDER BY m.id LIMIT 300`, si.ID, id); err == nil {
-				for rows.Next() {
-					var m string
-					rows.Scan(&m)
-					members = append(members, m)
-				}
-				rows.Close()
-			}
-			if len(members) > 0 {
-				expanded = append(expanded, id)
-				out = append(out, members...)
-			} else {
-				out = append(out, id)
-			}
-		}
-		roots = out
+		roots, expanded = q.expandClassRoots(si.ID, roots)
 	}
 	limit, off := page(limit, cursor)
+	r := &NeighborsResult{Scan: si, Direction: direction, Roots: roots, ExpandedFrom: expanded, Edges: []Edge{}}
+	if err := q.walkNeighbors(r, depth, relation); err != nil {
+		return nil, err
+	}
+	r.UnresolvedCount = q.unresolvedIn(si.ID, roots)
+	total := len(r.Edges)
+	r.Edges = r.Edges[min(off, total):min(off+limit, total)]
+	r.set(total > off+limit, limit, off)
+	return r, nil
+}
+
+// expandClassRoots replaces each class among roots by its methods and constructors, and lists the classes replaced.
+func (q *Q) expandClassRoots(scan int64, roots []string) (out, expanded []string) {
+	for _, id := range roots {
+		var members []string
+		if rows, err := q.db.Query(`SELECT m.id FROM symbols c JOIN symbols m ON m.scan_id=c.scan_id AND m.parent=c.id AND m.type IN ('method','constructor')
+				WHERE c.scan_id=? AND c.id=? AND c.type='class' ORDER BY m.id LIMIT 300`, scan, id); err == nil {
+			for rows.Next() {
+				var m string
+				rows.Scan(&m)
+				members = append(members, m)
+			}
+			rows.Close()
+		}
+		if len(members) > 0 {
+			expanded = append(expanded, id)
+			out = append(out, members...)
+		} else {
+			out = append(out, id)
+		}
+	}
+	return out, expanded
+}
+
+// walkNeighbors collects the edges breadth-first from r.Roots in r.Direction, up to depth hops.
+func (q *Q) walkNeighbors(r *NeighborsResult, depth int, relation string) error {
 	near, far := "src", "dst"
-	if direction == "in" {
+	if r.Direction == "in" {
 		near, far = far, near
 	}
 	stmt, err := q.db.Prepare(`SELECT src, dst, via, relation, evidence_level, COALESCE(rule,''), COALESCE(file,''), COALESCE(line,0)
 		FROM dependencies WHERE scan_id=? AND ` + near + `=? AND (?='' OR relation=?) ORDER BY file, line, ` + far + `, relation`)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer stmt.Close()
-	r := &NeighborsResult{Scan: si, Direction: direction, Roots: roots, ExpandedFrom: expanded, Edges: []Edge{}}
 	pathEv := map[string]string{}
-	for _, id := range roots {
+	for _, id := range r.Roots {
 		pathEv[id] = "declared"
 	}
 	const maxEdges = 5000 // bounds work on hub symbols
-	for d, frontier := 1, roots; d <= depth && len(frontier) > 0 && len(r.Edges) < maxEdges; d++ {
+	for d, frontier := 1, r.Roots; d <= depth && len(frontier) > 0 && len(r.Edges) < maxEdges; d++ {
 		var next []string
 		for _, node := range frontier {
-			rows, err := stmt.Query(si.ID, node, relation, relation)
+			rows, err := stmt.Query(r.Scan.ID, node, relation, relation)
 			if err != nil {
-				return nil, err
+				return err
 			}
-			for rows.Next() {
-				e := Edge{Depth: d}
-				var file string
-				var line int
-				rows.Scan(&e.From, &e.To, &e.Via, &e.Relation, &e.Evidence, &e.Rule, &file, &line)
-				if file != "" {
-					e.At = &Location{File: file, StartLine: line}
-				}
-				// evidence only degrades along a path
-				e.PathEvidence = pathEv[node]
-				if evidenceRank[e.Evidence] > evidenceRank[e.PathEvidence] {
-					e.PathEvidence = e.Evidence
-				}
-				other := e.To
-				if direction == "in" {
-					other = e.From
-				}
-				if _, seen := pathEv[other]; !seen {
-					pathEv[other] = e.PathEvidence
-					next = append(next, other)
-				}
-				r.Edges = append(r.Edges, e)
-			}
+			next = r.addEdges(rows, node, d, pathEv, next)
 			rows.Close()
 		}
 		sort.Strings(next)
 		frontier = next
 	}
-	for _, id := range roots {
-		var n int
-		q.db.QueryRow(`SELECT COUNT(*) FROM unresolved_refs WHERE scan_id=? AND src=? AND reason<>'missing-type'`, si.ID, id).Scan(&n)
-		r.UnresolvedCount += n
+	return nil
+}
+
+// addEdges appends the edges in rows, found from node at depth d, and returns next extended by the nodes they newly reach.
+func (r *NeighborsResult) addEdges(rows *sql.Rows, node string, d int, pathEv map[string]string, next []string) []string {
+	for rows.Next() {
+		e := Edge{Depth: d}
+		var file string
+		var line int
+		rows.Scan(&e.From, &e.To, &e.Via, &e.Relation, &e.Evidence, &e.Rule, &file, &line)
+		if file != "" {
+			e.At = &Location{File: file, StartLine: line}
+		}
+		// evidence only degrades along a path
+		e.PathEvidence = pathEv[node]
+		if evidenceRank[e.Evidence] > evidenceRank[e.PathEvidence] {
+			e.PathEvidence = e.Evidence
+		}
+		other := e.To
+		if r.Direction == "in" {
+			other = e.From
+		}
+		if _, seen := pathEv[other]; !seen {
+			pathEv[other] = e.PathEvidence
+			next = append(next, other)
+		}
+		r.Edges = append(r.Edges, e)
 	}
-	total := len(r.Edges)
-	r.Edges = r.Edges[min(off, total):min(off+limit, total)]
-	r.set(total > off+limit, limit, off)
-	return r, nil
+	return next
+}
+
+// unresolvedIn counts the unresolved references inside the given symbols.
+func (q *Q) unresolvedIn(scan int64, ids []string) int {
+	total := 0
+	for _, id := range ids {
+		var n int
+		q.db.QueryRow(`SELECT COUNT(*) FROM unresolved_refs WHERE scan_id=? AND src=? AND reason<>'missing-type'`, scan, id).Scan(&n)
+		total += n
+	}
+	return total
 }
 
 // ---- get_api_spec ----

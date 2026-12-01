@@ -48,10 +48,17 @@ func changedLines(root, base string) (map[string][][2]int, []string, error) {
 		}
 		return nil, nil, fmt.Errorf("impact analysis needs git: %v", err)
 	}
+	ranges, deleted := parseDiff(string(out))
+	addUntracked(root, ranges)
+	return ranges, deleted, nil
+}
+
+// parseDiff reads unified=0 diff output: changed line ranges per new-side file, and the files deleted.
+func parseDiff(out string) (map[string][][2]int, []string) {
 	ranges := map[string][][2]int{}
 	var deleted []string
 	file, old := "", ""
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		switch {
 		case strings.HasPrefix(line, "--- "):
 			old = strings.TrimPrefix(strings.TrimPrefix(line, "--- "), "a/")
@@ -64,29 +71,42 @@ func changedLines(root, base string) (map[string][][2]int, []string, error) {
 				ranges[file] = nil
 			}
 		case file != "" && strings.HasPrefix(line, "@@"):
-			if m := hunkHeader.FindStringSubmatch(line); m != nil {
-				start, _ := strconv.Atoi(m[1])
-				n := 1
-				if m[2] != "" {
-					n, _ = strconv.Atoi(m[2])
-				}
-				if n == 0 { // pure deletion: the line it happened after
-					ranges[file] = append(ranges[file], [2]int{start, start + 1})
-				} else {
-					ranges[file] = append(ranges[file], [2]int{start, start + n - 1})
-				}
+			if rg, ok := hunkRange(line); ok {
+				ranges[file] = append(ranges[file], rg)
 			}
 		}
 	}
-	// files git does not track yet are new code in full
-	if untracked, err := exec.Command("git", append(gitSafe(root), "ls-files", "--others", "--exclude-standard", "--", ".")...).Output(); err == nil {
-		for _, f := range strings.Split(strings.TrimSpace(string(untracked)), "\n") {
-			if f != "" && !strings.HasPrefix(f, ".ri/") {
-				ranges[f] = [][2]int{{1, 1 << 30}}
-			}
+	return ranges, deleted
+}
+
+// hunkRange is the new-side line range of a hunk header.
+func hunkRange(line string) ([2]int, bool) {
+	m := hunkHeader.FindStringSubmatch(line)
+	if m == nil {
+		return [2]int{}, false
+	}
+	start, _ := strconv.Atoi(m[1])
+	n := 1
+	if m[2] != "" {
+		n, _ = strconv.Atoi(m[2])
+	}
+	if n == 0 { // pure deletion: the line it happened after
+		return [2]int{start, start + 1}, true
+	}
+	return [2]int{start, start + n - 1}, true
+}
+
+// addUntracked marks files git does not track yet as new code in full.
+func addUntracked(root string, ranges map[string][][2]int) {
+	untracked, err := exec.Command("git", append(gitSafe(root), "ls-files", "--others", "--exclude-standard", "--", ".")...).Output()
+	if err != nil {
+		return
+	}
+	for _, f := range strings.Split(strings.TrimSpace(string(untracked)), "\n") {
+		if f != "" && !strings.HasPrefix(f, ".ri/") {
+			ranges[f] = [][2]int{{1, 1 << 30}}
 		}
 	}
-	return ranges, deleted, nil
 }
 
 func (q *Q) Impact(base string, depth int) (*ImpactResult, error) {
@@ -110,8 +130,19 @@ func (q *Q) Impact(base string, depth int) (*ImpactResult, error) {
 	if r.NotAnalyzed == nil {
 		r.NotAnalyzed = []string{}
 	}
+	changed := r.changedSymbols(g, ranges)
+	seen, truncated := reachBack(changed, depth)
+	r.Truncated = truncated
+	hit := q.classifyImpact(r, si.ID, seen)
+	if err := q.impactEndpoints(r, hit); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
 
-	// the innermost symbol covering each changed range: a method if there is one, else its class, else the file
+// changedSymbols finds the innermost symbol covering each changed range: a method if there is one, else its class, else
+// the file. Changed files with no symbols go to NotAnalyzed.
+func (r *ImpactResult) changedSymbols(g *graph, ranges map[string][][2]int) map[*gnode]bool {
 	byFile := map[string][]*gnode{}
 	for _, n := range g.order {
 		if !n.ext && n.file != "" && n.synthetic == "" {
@@ -126,86 +157,103 @@ func (q *Q) Impact(base string, depth int) (*ImpactResult, error) {
 			continue
 		}
 		for _, rg := range ranges[f] {
-			hit := false
-			for _, n := range syms {
-				if n.typ != "class" && n.l1 <= rg[1] && n.l2 >= rg[0] {
-					changed[n], hit = true, true
-				}
-			}
-			if hit {
-				continue
-			}
-			var best *gnode
-			for _, n := range syms {
-				if n.typ == "class" && n.l1 <= rg[1] && n.l2 >= rg[0] && (best == nil || n.l2-n.l1 < best.l2-best.l1) {
-					best = n
-				}
-			}
-			if best != nil {
-				changed[best] = true
-			}
+			markChanged(changed, syms, rg)
 		}
 	}
 	sort.Strings(r.NotAnalyzed)
+	return changed
+}
 
-	type reach struct {
-		depth int
-		ev    string
-		via   *gnode
+// markChanged marks every non-class symbol overlapping rg, or failing that the smallest class overlapping it.
+func markChanged(changed map[*gnode]bool, syms []*gnode, rg [2]int) {
+	hit := false
+	for _, n := range syms {
+		if n.typ != "class" && overlaps(n, rg) {
+			changed[n], hit = true, true
+		}
 	}
-	seen := map[*gnode]reach{}
+	if hit {
+		return
+	}
+	if best := smallestClass(syms, rg); best != nil {
+		changed[best] = true
+	}
+}
+
+// smallestClass is the narrowest class overlapping rg, or nil.
+func smallestClass(syms []*gnode, rg [2]int) *gnode {
+	var best *gnode
+	for _, n := range syms {
+		if n.typ == "class" && overlaps(n, rg) && (best == nil || n.l2-n.l1 < best.l2-best.l1) {
+			best = n
+		}
+	}
+	return best
+}
+
+func overlaps(n *gnode, rg [2]int) bool { return n.l1 <= rg[1] && n.l2 >= rg[0] }
+
+// reachBack walks reverse references breadth-first from the changed symbols, up to depth steps, keeping for each symbol
+// the weakest evidence on its path (Depth, Evidence, Via; the rest is filled in later). It reports whether the depth limit cut the search short.
+func reachBack(changed map[*gnode]bool, depth int) (map[*gnode]ImpactSymbol, bool) {
+	seen := map[*gnode]ImpactSymbol{}
 	var frontier []*gnode
 	for n := range changed {
-		seen[n] = reach{0, "declared", nil}
+		seen[n] = ImpactSymbol{Depth: 0, Evidence: "declared"}
 		frontier = append(frontier, n)
 	}
 	sort.Slice(frontier, func(i, j int) bool { return frontier[i].id < frontier[j].id })
 	for d := 1; len(frontier) > 0; d++ {
 		if d > depth {
-			r.Truncated = true
-			break
+			return seen, true
 		}
-		var next []*gnode
-		for _, n := range frontier {
-			for _, e := range n.in {
-				if e.rel == "overrides" || e.rel == "routes" {
-					continue
-				}
-				if _, ok := seen[e.src]; ok || e.src.ext {
-					continue
-				}
-				ev := seen[n].ev
-				if evidenceRank[e.evidence] > evidenceRank[ev] {
-					ev = e.evidence
-				}
-				seen[e.src] = reach{d, ev, n}
-				next = append(next, e.src)
-			}
-		}
-		sort.Slice(next, func(i, j int) bool { return next[i].id < next[j].id })
-		frontier = next
+		frontier = reachStep(seen, frontier, d)
 	}
+	return seen, false
+}
 
+// reachStep visits the unseen referrers of frontier at depth d and returns them, sorted, as the next frontier.
+func reachStep(seen map[*gnode]ImpactSymbol, frontier []*gnode, d int) []*gnode {
+	var next []*gnode
+	for _, n := range frontier {
+		for _, e := range n.in {
+			if e.rel == "overrides" || e.rel == "routes" {
+				continue
+			}
+			if _, ok := seen[e.src]; ok || e.src.ext {
+				continue
+			}
+			ev := seen[n].Evidence
+			if evidenceRank[e.evidence] > evidenceRank[ev] {
+				ev = e.evidence
+			}
+			seen[e.src] = ImpactSymbol{Depth: d, Evidence: ev, Via: n.id}
+			next = append(next, e.src)
+		}
+	}
+	sort.Slice(next, func(i, j int) bool { return next[i].id < next[j].id })
+	return next
+}
+
+// classifyImpact sorts the reached symbols, nearest first, into changed, tests and affected, and returns the ids reached.
+func (q *Q) classifyImpact(r *ImpactResult, scanID int64, seen map[*gnode]ImpactSymbol) map[string]bool {
 	var all []*gnode
 	for n := range seen {
 		all = append(all, n)
 	}
 	sort.Slice(all, func(i, j int) bool {
-		if seen[all[i]].depth != seen[all[j]].depth {
-			return seen[all[i]].depth < seen[all[j]].depth
+		if seen[all[i]].Depth != seen[all[j]].Depth {
+			return seen[all[i]].Depth < seen[all[j]].Depth
 		}
 		return all[i].id < all[j].id
 	})
 	hit := map[string]bool{}
 	for _, n := range all {
-		rc := seen[n]
-		is := ImpactSymbol{Symbol: q.symbol(si.ID, n.id), Depth: rc.depth, Evidence: rc.ev, Test: n.test}
-		if rc.via != nil {
-			is.Via = rc.via.id
-		}
+		is := seen[n]
+		is.Symbol, is.Test = q.symbol(scanID, n.id), n.test
 		hit[n.id] = true
 		switch {
-		case rc.depth == 0:
+		case is.Depth == 0:
 			is.MinTests = n.cc
 			r.Changed = append(r.Changed, is)
 		case n.test:
@@ -217,10 +265,15 @@ func (q *Q) Impact(base string, depth int) (*ImpactResult, error) {
 			r.Affected = append(r.Affected, is)
 		}
 	}
+	return hit
+}
+
+// impactEndpoints adds the endpoints whose handler was reached.
+func (q *Q) impactEndpoints(r *ImpactResult, hit map[string]bool) error {
 	for cursor := ""; ; {
 		page, err := q.APISpec("", 200, cursor)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, e := range page.Endpoints {
 			if hit[e.Handler] {
@@ -228,8 +281,7 @@ func (q *Q) Impact(base string, depth int) (*ImpactResult, error) {
 			}
 		}
 		if cursor = page.NextCursor; cursor == "" {
-			break
+			return nil
 		}
 	}
-	return r, nil
 }

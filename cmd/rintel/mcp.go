@@ -132,59 +132,11 @@ func serveMCP(q *Q) error {
 	tool(s, "get_api_spec", "REST endpoints (Spring MVC) with their handler methods.", true,
 		func(in apiIn) (*APIResult, error) { return q.APISpec(in.PathPrefix, in.Limit, in.Cursor) })
 	tool(s, "get_metrics", "Code metrics: cyclomatic complexity, size, coupling (CBO, fan-in/out, Ca/Ce, instability) and cohesion (LCOM4). Use it to find the most complex methods, the largest or most coupled classes, or package-level structure.", true,
-		func(in metricsIn) (*Metrics, error) {
-			m, err := q.Metrics()
-			if err != nil {
-				return nil, err
-			}
-			if in.Limit <= 0 {
-				in.Limit = 30
-			}
-			m = m.limit(in.Limit, in.IncludeTests)
-			switch in.Scope { // one scope per call keeps the response small
-			case "method":
-				m.Classes, m.Packages, m.Files = []ClassMetric{}, []PackageMetric{}, []FileMetric{}
-			case "package":
-				m.Classes, m.Methods, m.Files = []ClassMetric{}, []MethodMetric{}, []FileMetric{}
-			case "file":
-				m.Classes, m.Methods, m.Packages = []ClassMetric{}, []MethodMetric{}, []PackageMetric{}
-			default:
-				m.Methods, m.Packages, m.Files = []MethodMetric{}, []PackageMetric{}, []FileMetric{}
-			}
-			return m, nil
-		})
+		func(in metricsIn) (*Metrics, error) { return mcpMetrics(q, in) })
 	tool(s, "get_dependencies", "Package-level dependency graph with reference counts, and dependency cycles between packages and between classes. Use it for architecture questions.", true,
 		func(in depsIn) (*DepsResult, error) { return q.Deps(in.IncludeTests, in.Detail) })
 	tool(s, "get_checks", "Security and quality findings, each rule with a fix: hardcoded secrets, SQL built from strings, disabled TLS verification, unsafe deserialization, eval, weak crypto, command execution and HTML injection (matched on source text: confirm before changing); complex or long methods, large or tightly coupled classes, dependency cycles, layering problems, and candidates for unused or untested code. Warnings are rule violations; notes are candidates found with static relations only.", true,
-		func(in checksIn) (*CheckResult, error) {
-			c, err := q.Checks()
-			if err != nil {
-				return nil, err
-			}
-			if in.Vulnerabilities {
-				q.addVulns(c)
-			}
-			if in.Limit <= 0 {
-				in.Limit = 100
-			}
-			kept := []Finding{}
-			security := map[string]bool{}
-			rules := []RuleSummary{}
-			for _, r := range c.Rules {
-				security[r.ID] = r.Category == "security"
-				if in.Category == "" || in.Category == r.Category { // the rule list keeps full counts; findings are capped by limit
-					rules = append(rules, r)
-				}
-			}
-			c.Rules = rules
-			for _, f := range c.Findings {
-				if (in.Rule == "" || f.Rule == in.Rule) && (in.Category == "" || (in.Category == "security") == security[f.Rule]) && len(kept) < in.Limit {
-					kept = append(kept, f)
-				}
-			}
-			c.Findings = kept
-			return c, nil
-		})
+		func(in checksIn) (*CheckResult, error) { return mcpChecks(q, in) })
 	tool(s, "analyze_impact", "What a code change affects: the changed symbols (from git diff against base), the production symbols that depend on them, the endpoints involved, and the tests that reach the change. Call scan_repository first if the index is stale.", true,
 		func(in impactIn) (*ImpactResult, error) {
 			if in.Depth <= 0 {
@@ -195,4 +147,62 @@ func serveMCP(q *Q) error {
 	tool(s, "scan_repository", "Refresh the index after code changes (incremental). Only writes the local cache under .ri/cache. Call it when a response says scan.stale is true.", false,
 		func(in scanIn) (*ScanResult, error) { return scan(q.root, q.db, in.Full) })
 	return s.Run(context.Background(), &mcp.StdioTransport{})
+}
+
+// mcpMetrics serves get_metrics: the top rows of one scope.
+func mcpMetrics(q *Q, in metricsIn) (*Metrics, error) {
+	m, err := q.Metrics()
+	if err != nil {
+		return nil, err
+	}
+	if in.Limit <= 0 {
+		in.Limit = 30
+	}
+	m = m.limit(in.Limit, in.IncludeTests)
+	switch in.Scope { // one scope per call keeps the response small
+	case "method":
+		m.Classes, m.Packages, m.Files = []ClassMetric{}, []PackageMetric{}, []FileMetric{}
+	case "package":
+		m.Classes, m.Methods, m.Files = []ClassMetric{}, []MethodMetric{}, []FileMetric{}
+	case "file":
+		m.Classes, m.Methods, m.Packages = []ClassMetric{}, []MethodMetric{}, []PackageMetric{}
+	default:
+		m.Methods, m.Packages, m.Files = []MethodMetric{}, []PackageMetric{}, []FileMetric{}
+	}
+	return m, nil
+}
+
+// mcpChecks serves get_checks: the findings filtered by rule and category, capped by limit.
+func mcpChecks(q *Q, in checksIn) (*CheckResult, error) {
+	c, err := q.Checks()
+	if err != nil {
+		return nil, err
+	}
+	if in.Vulnerabilities {
+		q.addVulns(c)
+	}
+	if in.Limit <= 0 {
+		in.Limit = 100
+	}
+	mcpFilterChecks(c, in)
+	return c, nil
+}
+
+func mcpFilterChecks(c *CheckResult, in checksIn) {
+	kept := []Finding{}
+	security := map[string]bool{}
+	rules := []RuleSummary{}
+	for _, r := range c.Rules {
+		security[r.ID] = r.Category == "security"
+		if in.Category == "" || in.Category == r.Category { // the rule list keeps full counts; findings are capped by limit
+			rules = append(rules, r)
+		}
+	}
+	c.Rules = rules
+	for _, f := range c.Findings {
+		if (in.Rule == "" || f.Rule == in.Rule) && (in.Category == "" || (in.Category == "security") == security[f.Rule]) && len(kept) < in.Limit {
+			kept = append(kept, f)
+		}
+	}
+	c.Findings = kept
 }

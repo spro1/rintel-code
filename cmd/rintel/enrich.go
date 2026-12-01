@@ -89,12 +89,73 @@ type injection struct {
 	evidence   string
 }
 
+type enrichDep struct {
+	src, dst, via, rel, file, ev string
+	line                         int
+}
+
+type enrichRoute struct {
+	method, path, handler, file, ev string
+	line                            int
+}
+
+type injPoint struct{ typ, name, qualifier string }
+
+// enricher holds the facts of one scan that the enrich phases share.
+type enricher struct {
+	tx            *sql.Tx
+	scan          int64
+	stmt          *sql.Stmt
+	syms          map[string]*sym
+	children      map[string][]*sym
+	calls         []enrichDep
+	routes        []enrichRoute
+	callsFrom     map[string][]enrichDep
+	supers        map[string][]string
+	overriders    map[string][]string // method -> methods overriding it
+	beanName      map[string]string
+	beans         []string
+	factoryParams map[string][]injPoint
+	inject        map[string]map[string]injection // bean class -> injected type -> targets
+}
+
 // enrich derives framework relations (Spring beans, DI targets, endpoints) from the adapter facts of one scan.
 // It is recomputed from scratch on every scan. shortcut: meta-annotations (custom stereotypes) are not followed.
 func enrich(tx *sql.Tx, scan int64) error {
-	syms := map[string]*sym{}
-	children := map[string][]*sym{}
-	rows, err := tx.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), l1, attrs FROM symbols WHERE scan_id=? AND external=0 ORDER BY id`, scan)
+	e := &enricher{tx: tx, scan: scan, syms: map[string]*sym{}, children: map[string][]*sym{}, callsFrom: map[string][]enrichDep{},
+		supers: map[string][]string{}, overriders: map[string][]string{}, beanName: map[string]string{},
+		factoryParams: map[string][]injPoint{}, inject: map[string]map[string]injection{}}
+	if err := e.loadSymbols(); err != nil {
+		return err
+	}
+	if err := e.loadDeps(); err != nil {
+		return err
+	}
+	e.stereotypeBeans()
+	e.factoryBeans()
+	sort.Strings(e.beans)
+
+	stmt, err := tx.Prepare(`INSERT INTO dependencies VALUES (?,?,?,?,?,?,?,?,?,'enrich')`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	e.stmt = stmt
+
+	if err := e.injections(); err != nil {
+		return err
+	}
+	if err := e.dispatchCalls(); err != nil {
+		return err
+	}
+	if err := e.writeRoutes(); err != nil {
+		return err
+	}
+	return e.declaredEndpoints()
+}
+
+func (e *enricher) loadSymbols() error {
+	rows, err := e.tx.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), l1, attrs FROM symbols WHERE scan_id=? AND external=0 ORDER BY id`, e.scan)
 	if err != nil {
 		return err
 	}
@@ -103,79 +164,63 @@ func enrich(tx *sql.Tx, scan int64) error {
 		var attrs string
 		rows.Scan(&s.id, &s.typ, &s.parent, &s.file, &s.line, &attrs)
 		json.Unmarshal([]byte(attrs), &s.a)
-		syms[s.id] = s
-		children[s.parent] = append(children[s.parent], s)
+		e.syms[s.id] = s
+		e.children[s.parent] = append(e.children[s.parent], s)
 	}
 	rows.Close()
+	return nil
+}
 
-	type dep struct {
-		src, dst, via, rel, file, ev string
-		line                         int
-	}
-	var calls []dep
-	type route struct {
-		method, path, handler, file, ev string
-		line                            int
-	}
-	var routes []route
-	callsFrom := map[string][]dep{}
-	supers := map[string][]string{}
-	overriders := map[string][]string{} // method -> methods overriding it
-	rows, err = tx.Query(`SELECT src, dst, via, relation, file, line, evidence_level FROM dependencies WHERE scan_id=? AND origin='adapter' ORDER BY src, line, dst`, scan)
+func (e *enricher) loadDeps() error {
+	rows, err := e.tx.Query(`SELECT src, dst, via, relation, file, line, evidence_level FROM dependencies WHERE scan_id=? AND origin='adapter' ORDER BY src, line, dst`, e.scan)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
-		var d dep
+		var d enrichDep
 		rows.Scan(&d.src, &d.dst, &d.via, &d.rel, &d.file, &d.line, &d.ev)
 		switch d.rel {
 		case "routes": // an adapter saw a router registration: via carries "METHOD /path"
 			if method, path, ok := strings.Cut(d.via, " "); ok {
-				routes = append(routes, route{method, path, d.dst, d.file, d.ev, d.line})
+				e.routes = append(e.routes, enrichRoute{method, path, d.dst, d.file, d.ev, d.line})
 			}
 		case "calls":
-			calls = append(calls, d)
-			callsFrom[d.src] = append(callsFrom[d.src], d)
+			e.calls = append(e.calls, d)
+			e.callsFrom[d.src] = append(e.callsFrom[d.src], d)
 		case "extends", "implements":
-			supers[d.src] = append(supers[d.src], d.dst)
+			e.supers[d.src] = append(e.supers[d.src], d.dst)
 		case "overrides":
-			overriders[d.dst] = append(overriders[d.dst], d.src)
+			e.overriders[d.dst] = append(e.overriders[d.dst], d.src)
 		}
 	}
 	rows.Close()
+	return nil
+}
 
-	var assignable func(c, t string, seen map[string]bool) bool
-	assignable = func(c, t string, seen map[string]bool) bool {
-		if c == t {
-			return true
-		}
-		if seen[c] {
-			return false
-		}
-		seen[c] = true
-		for _, s := range supers[c] {
-			if assignable(s, t, seen) {
-				return true
-			}
-		}
+// assignable reports whether class c is t or extends/implements it, transitively.
+func (e *enricher) assignable(c, t string, seen map[string]bool) bool {
+	if c == t {
+		return true
+	}
+	if seen[c] {
 		return false
 	}
+	seen[c] = true
+	for _, s := range e.supers[c] {
+		if e.assignable(s, t, seen) {
+			return true
+		}
+	}
+	return false
+}
 
-	// ---- beans ----
-	beanName := map[string]string{}
-	var beans []string
-	for id, s := range syms {
+// stereotypeBeans registers classes annotated as Spring components (and Spring Data repositories) as beans.
+func (e *enricher) stereotypeBeans() {
+	for id, s := range e.syms {
 		if s.typ != "class" {
 			continue
 		}
-		st := findAnn(s.a.Annotations, "Component", "Service", "Repository", "Controller", "RestController", "Configuration", "Mapper", "FeignClient")
-		if st == nil && s.a.Kind == "interface" { // Spring Data repositories are beans without a stereotype
-			for _, sup := range supers[id] {
-				if strings.HasSuffix(sup, "Repository") && syms[sup] == nil {
-					st = &annotation{}
-				}
-			}
-		}
+		st := e.stereotype(id, s)
 		if st == nil {
 			continue
 		}
@@ -184,138 +229,175 @@ func enrich(tx *sql.Tx, scan int64) error {
 		if v := annValues(st, "value"); len(v) > 0 && v[0] != "" {
 			name = v[0]
 		}
-		beanName[id] = name
-		beans = append(beans, id)
+		e.beanName[id] = name
+		e.beans = append(e.beans, id)
 	}
-	// @Bean factory methods: the bean is the declared return type, or what the method constructs
-	type extraPoint struct{ typ, name string }
-	factoryParams := map[string][]extraPoint{}
-	for _, id := range sortedKeys(syms) {
-		m := syms[id]
+}
+
+func (e *enricher) stereotype(id string, s *sym) *annotation {
+	st := findAnn(s.a.Annotations, "Component", "Service", "Repository", "Controller", "RestController", "Configuration", "Mapper", "FeignClient")
+	if st == nil && s.a.Kind == "interface" { // Spring Data repositories are beans without a stereotype
+		for _, sup := range e.supers[id] {
+			if strings.HasSuffix(sup, "Repository") && e.syms[sup] == nil {
+				st = &annotation{}
+			}
+		}
+	}
+	return st
+}
+
+// factoryBeans handles @Bean factory methods: the bean is the declared return type, or what the method constructs.
+func (e *enricher) factoryBeans() {
+	for _, id := range sortedKeys(e.syms) {
+		m := e.syms[id]
 		b := findAnn(m.a.Annotations, "Bean")
 		if m.typ != "method" || b == nil {
 			continue
 		}
-		ret := "java:" + m.a.Returns
-		made := map[string]bool{}
-		if c := syms[ret]; c != nil && c.a.Kind == "class" && !contains(c.a.Modifiers, "abstract") {
-			made[ret] = true
-		}
-		for _, d := range callsFrom[id] {
-			if c := strings.SplitN(d.dst, "#", 2); strings.HasPrefix(c[len(c)-1], "<init>") && syms[c[0]] != nil && assignable(c[0], ret, map[string]bool{}) {
-				made[c[0]] = true
-			}
-		}
-		for _, c := range sortedKeys(made) {
-			if _, ok := beanName[c]; ok {
+		for _, c := range sortedKeys(e.factoryMade(id, m)) {
+			if _, ok := e.beanName[c]; ok {
 				continue
 			}
-			beanName[c] = fqnOf(id)[strings.LastIndex(fqnOf(id), ".")+1:]
+			e.beanName[c] = fqnOf(id)[strings.LastIndex(fqnOf(id), ".")+1:]
 			if v := annValues(b, "value", "name"); len(v) > 0 && v[0] != "" {
-				beanName[c] = v[0]
+				e.beanName[c] = v[0]
 			}
-			beans = append(beans, c)
+			e.beans = append(e.beans, c)
 		}
 		for _, p := range m.a.Params {
-			factoryParams[m.parent] = append(factoryParams[m.parent], extraPoint{p.Type, p.Name})
+			e.factoryParams[m.parent] = append(e.factoryParams[m.parent], injPoint{p.Type, p.Name, ""})
 		}
 	}
-	sort.Strings(beans)
+}
 
-	stmt, err := tx.Prepare(`INSERT INTO dependencies VALUES (?,?,?,?,?,?,?,?,?,'enrich')`)
-	if err != nil {
-		return err
+// factoryMade returns the classes a @Bean method m (id) produces.
+func (e *enricher) factoryMade(id string, m *sym) map[string]bool {
+	ret := "java:" + m.a.Returns
+	made := map[string]bool{}
+	if c := e.syms[ret]; c != nil && c.a.Kind == "class" && !contains(c.a.Modifiers, "abstract") {
+		made[ret] = true
 	}
-	defer stmt.Close()
+	for _, d := range e.callsFrom[id] {
+		if c := strings.SplitN(d.dst, "#", 2); strings.HasPrefix(c[len(c)-1], "<init>") && e.syms[c[0]] != nil && e.assignable(c[0], ret, map[string]bool{}) {
+			made[c[0]] = true
+		}
+	}
+	return made
+}
 
-	// ---- injection points ----
-	inject := map[string]map[string]injection{} // bean class -> injected type -> targets
-	for _, c := range beans {
-		cls := syms[c]
-		type point struct{ typ, name, qualifier string }
-		var points []point
-		qual := func(as []annotation) string {
-			if q := findAnn(as, "Qualifier", "Named"); q != nil && len(annValues(q, "value")) > 0 {
-				return annValues(q, "value")[0]
-			}
-			return ""
-		}
-		required := findAnn(cls.a.Annotations, "RequiredArgsConstructor") != nil
-		all := findAnn(cls.a.Annotations, "AllArgsConstructor") != nil
-		var ctors []*sym
-		for _, m := range children[c] {
-			switch {
-			case m.typ == "field" && !contains(m.a.Modifiers, "static"):
-				if findAnn(m.a.Annotations, "Autowired", "Inject", "Resource") != nil || all ||
-					(required && contains(m.a.Modifiers, "final") && !m.a.Initialized) {
-					points = append(points, point{m.a.Type, simpleName(strings.Replace(m.id, "#", ".", 1)), qual(m.a.Annotations)})
-				}
-			case m.typ == "constructor" && m.a.Synthetic == "":
-				ctors = append(ctors, m)
-			}
-		}
-		for _, m := range ctors {
-			if len(ctors) == 1 || findAnn(m.a.Annotations, "Autowired", "Inject") != nil {
-				for _, p := range m.a.Params {
-					points = append(points, point{p.Type, p.Name, qual(p.Annotations)})
-				}
-			}
-		}
-		for _, p := range factoryParams[c] {
-			points = append(points, point{p.typ, p.name, ""})
-		}
-		for _, p := range points {
-			t := "java:" + p.typ
-			var cands []string
-			for _, b := range beans {
-				if assignable(b, t, map[string]bool{}) {
-					cands = append(cands, b)
-				}
-			}
-			if len(cands) == 0 {
-				continue
-			}
-			narrow := func(keep func(b string) bool) {
-				if len(cands) < 2 {
-					return
-				}
-				var out []string
-				for _, b := range cands {
-					if keep(b) {
-						out = append(out, b)
-					}
-				}
-				if len(out) > 0 {
-					cands = out
-				}
-			}
-			if p.qualifier != "" {
-				narrow(func(b string) bool { return beanName[b] == p.qualifier })
-			}
-			narrow(func(b string) bool { return findAnn(syms[b].a.Annotations, "Primary") != nil })
-			narrow(func(b string) bool { return beanName[b] == p.name }) // Spring's fallback: parameter/field name as qualifier
-			inj := injection{cands, "resolved"}
-			rule := "spring-di"
-			if len(cands) > 1 {
-				inj.evidence, rule = "heuristic", "spring-di-multiple-candidates"
-			}
-			if inject[c] == nil {
-				inject[c] = map[string]injection{}
-			}
-			if _, dup := inject[c][t]; dup {
-				continue
-			}
-			inject[c][t] = inj
-			for _, b := range cands {
-				if _, err := stmt.Exec(scan, c, b, t, "injects", inj.evidence, rule, cls.file, cls.line); err != nil {
-					return err
-				}
+// ---- injection points ----
+func (e *enricher) injections() error {
+	for _, c := range e.beans {
+		cls := e.syms[c]
+		for _, p := range e.injectionPoints(c, cls) {
+			if err := e.injectPoint(c, cls, p); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
+}
 
-	// ---- calls through an injected type reach the implementation ----
-	for _, d := range calls {
+func qualifierOf(as []annotation) string {
+	if q := findAnn(as, "Qualifier", "Named"); q != nil && len(annValues(q, "value")) > 0 {
+		return annValues(q, "value")[0]
+	}
+	return ""
+}
+
+// injectionPoints lists the fields, constructor parameters and @Bean factory parameters of bean c that Spring injects.
+func (e *enricher) injectionPoints(c string, cls *sym) []injPoint {
+	var points []injPoint
+	required := findAnn(cls.a.Annotations, "RequiredArgsConstructor") != nil
+	all := findAnn(cls.a.Annotations, "AllArgsConstructor") != nil
+	var ctors []*sym
+	for _, m := range e.children[c] {
+		switch {
+		case m.typ == "field" && !contains(m.a.Modifiers, "static"):
+			if findAnn(m.a.Annotations, "Autowired", "Inject", "Resource") != nil || all ||
+				(required && contains(m.a.Modifiers, "final") && !m.a.Initialized) {
+				points = append(points, injPoint{m.a.Type, simpleName(strings.Replace(m.id, "#", ".", 1)), qualifierOf(m.a.Annotations)})
+			}
+		case m.typ == "constructor" && m.a.Synthetic == "":
+			ctors = append(ctors, m)
+		}
+	}
+	points = append(points, ctorPoints(ctors)...)
+	return append(points, e.factoryParams[c]...)
+}
+
+// ctorPoints: Spring injects the only constructor, or the ones marked @Autowired/@Inject.
+func ctorPoints(ctors []*sym) []injPoint {
+	var points []injPoint
+	for _, m := range ctors {
+		if len(ctors) == 1 || findAnn(m.a.Annotations, "Autowired", "Inject") != nil {
+			for _, p := range m.a.Params {
+				points = append(points, injPoint{p.Type, p.Name, qualifierOf(p.Annotations)})
+			}
+		}
+	}
+	return points
+}
+
+// candidates returns the beans assignable to type t, narrowed the way Spring disambiguates.
+func (e *enricher) candidates(t string, p injPoint) []string {
+	var cands []string
+	for _, b := range e.beans {
+		if e.assignable(b, t, map[string]bool{}) {
+			cands = append(cands, b)
+		}
+	}
+	narrow := func(keep func(b string) bool) {
+		if len(cands) < 2 {
+			return
+		}
+		var out []string
+		for _, b := range cands {
+			if keep(b) {
+				out = append(out, b)
+			}
+		}
+		if len(out) > 0 {
+			cands = out
+		}
+	}
+	if p.qualifier != "" {
+		narrow(func(b string) bool { return e.beanName[b] == p.qualifier })
+	}
+	narrow(func(b string) bool { return findAnn(e.syms[b].a.Annotations, "Primary") != nil })
+	narrow(func(b string) bool { return e.beanName[b] == p.name }) // Spring's fallback: parameter/field name as qualifier
+	return cands
+}
+
+func (e *enricher) injectPoint(c string, cls *sym, p injPoint) error {
+	t := "java:" + p.typ
+	cands := e.candidates(t, p)
+	if len(cands) == 0 {
+		return nil
+	}
+	inj := injection{cands, "resolved"}
+	rule := "spring-di"
+	if len(cands) > 1 {
+		inj.evidence, rule = "heuristic", "spring-di-multiple-candidates"
+	}
+	if e.inject[c] == nil {
+		e.inject[c] = map[string]injection{}
+	}
+	if _, dup := e.inject[c][t]; dup {
+		return nil
+	}
+	e.inject[c][t] = inj
+	for _, b := range cands {
+		if _, err := e.stmt.Exec(e.scan, c, b, t, "injects", inj.evidence, rule, cls.file, cls.line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- calls through an injected type reach the implementation ----
+func (e *enricher) dispatchCalls() error {
+	for _, d := range e.calls {
 		i := strings.Index(d.dst, "#")
 		if i < 0 {
 			continue
@@ -324,51 +406,73 @@ func enrich(tx *sql.Tx, scan int64) error {
 		if t == "" {
 			t = d.dst[:i]
 		}
-		inj, ok := inject[strings.SplitN(d.src, "#", 2)[0]][t]
-		if !ok {
-			// no DI knowledge: fall back to the class hierarchy. Every override is a possible target, hence heuristic.
-			var targets []string
-			for _, o := range overriders[d.dst] {
-				if d.via == "" || assignable(strings.SplitN(o, "#", 2)[0], d.via, map[string]bool{}) {
-					targets = append(targets, o)
-				}
-			}
-			sort.Strings(targets)
-			if len(targets) > maxHierarchyTargets { // a widely implemented interface: listing every implementation is noise, not an answer
-				continue
-			}
-			for _, o := range targets {
-				if _, err := stmt.Exec(scan, d.src, o, t, "calls", "heuristic", "class-hierarchy", d.file, d.line); err != nil {
-					return err
-				}
-			}
-			continue
+		inj, ok := e.inject[strings.SplitN(d.src, "#", 2)[0]][t]
+		var err error
+		if ok {
+			err = e.injectedCall(d, t, d.dst[i:], inj)
+		} else {
+			err = e.hierarchyCall(d, t)
 		}
-		rule := "spring-di"
-		if inj.evidence == "heuristic" {
-			rule = "spring-di-multiple-candidates"
-		}
-		for _, b := range inj.candidates {
-			target := b + d.dst[i:]
-			if b == t || syms[target] == nil {
-				continue
-			}
-			if _, err := stmt.Exec(scan, d.src, target, t, "calls", inj.evidence, rule, d.file, d.line); err != nil {
-				return err
-			}
-		}
-	}
-
-	for _, r := range routes {
-		if _, err := tx.Exec(`INSERT INTO api_endpoints VALUES (?,?,?,?,?,?,?)`, scan, r.method, clean(r.path), r.handler, r.ev, r.file, r.line); err != nil {
+		if err != nil {
 			return err
 		}
 	}
+	return nil
+}
 
-	// ---- REST endpoints ----
-	httpMethod := map[string]string{"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT", "DeleteMapping": "DELETE", "PatchMapping": "PATCH"}
-	for _, c := range beans {
-		cls := syms[c]
+// hierarchyCall is the fallback without DI knowledge: every override is a possible target, hence heuristic.
+func (e *enricher) hierarchyCall(d enrichDep, t string) error {
+	var targets []string
+	for _, o := range e.overriders[d.dst] {
+		if d.via == "" || e.assignable(strings.SplitN(o, "#", 2)[0], d.via, map[string]bool{}) {
+			targets = append(targets, o)
+		}
+	}
+	sort.Strings(targets)
+	if len(targets) > maxHierarchyTargets { // a widely implemented interface: listing every implementation is noise, not an answer
+		return nil
+	}
+	for _, o := range targets {
+		if _, err := e.stmt.Exec(e.scan, d.src, o, t, "calls", "heuristic", "class-hierarchy", d.file, d.line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// injectedCall links a call through injected type t to member (e.g. "#m()") of each injected candidate.
+func (e *enricher) injectedCall(d enrichDep, t, member string, inj injection) error {
+	rule := "spring-di"
+	if inj.evidence == "heuristic" {
+		rule = "spring-di-multiple-candidates"
+	}
+	for _, b := range inj.candidates {
+		target := b + member
+		if b == t || e.syms[target] == nil {
+			continue
+		}
+		if _, err := e.stmt.Exec(e.scan, d.src, target, t, "calls", inj.evidence, rule, d.file, d.line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *enricher) writeRoutes() error {
+	for _, r := range e.routes {
+		if _, err := e.tx.Exec(`INSERT INTO api_endpoints VALUES (?,?,?,?,?,?,?)`, e.scan, r.method, clean(r.path), r.handler, r.ev, r.file, r.line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- REST endpoints ----
+var httpMethod = map[string]string{"GetMapping": "GET", "PostMapping": "POST", "PutMapping": "PUT", "DeleteMapping": "DELETE", "PatchMapping": "PATCH"}
+
+func (e *enricher) declaredEndpoints() error {
+	for _, c := range e.beans {
+		cls := e.syms[c]
 		if findAnn(cls.a.Annotations, "Controller", "RestController") == nil {
 			continue
 		}
@@ -378,30 +482,37 @@ func enrich(tx *sql.Tx, scan int64) error {
 				prefixes = v
 			}
 		}
-		for _, m := range children[c] {
-			a := findAnn(m.a.Annotations, "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "RequestMapping")
-			if m.typ != "method" || a == nil {
-				continue
+		for _, m := range e.children[c] {
+			if err := e.methodEndpoints(m, prefixes); err != nil {
+				return err
 			}
-			methods := []string{httpMethod[simpleName(a.Name)]}
-			if methods[0] == "" {
-				methods = annValues(a, "method")
-				if len(methods) == 0 {
-					methods = []string{"ANY"}
-				}
-			}
-			paths := annValues(a, "value", "path")
-			if len(paths) == 0 {
-				paths = []string{""}
-			}
-			for _, pre := range prefixes {
-				for _, p := range paths {
-					path := "/" + strings.Trim(strings.Trim(pre, "/")+"/"+strings.Trim(p, "/"), "/")
-					for _, hm := range methods {
-						if _, err := tx.Exec(`INSERT INTO api_endpoints VALUES (?,?,?,?,'declared',NULL,NULL)`, scan, simpleName(hm), clean(path), m.id); err != nil {
-							return err
-						}
-					}
+		}
+	}
+	return nil
+}
+
+func (e *enricher) methodEndpoints(m *sym, prefixes []string) error {
+	a := findAnn(m.a.Annotations, "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "RequestMapping")
+	if m.typ != "method" || a == nil {
+		return nil
+	}
+	methods := []string{httpMethod[simpleName(a.Name)]}
+	if methods[0] == "" {
+		methods = annValues(a, "method")
+		if len(methods) == 0 {
+			methods = []string{"ANY"}
+		}
+	}
+	paths := annValues(a, "value", "path")
+	if len(paths) == 0 {
+		paths = []string{""}
+	}
+	for _, pre := range prefixes {
+		for _, p := range paths {
+			path := "/" + strings.Trim(strings.Trim(pre, "/")+"/"+strings.Trim(p, "/"), "/")
+			for _, hm := range methods {
+				if _, err := e.tx.Exec(`INSERT INTO api_endpoints VALUES (?,?,?,?,'declared',NULL,NULL)`, e.scan, simpleName(hm), clean(path), m.id); err != nil {
+					return err
 				}
 			}
 		}

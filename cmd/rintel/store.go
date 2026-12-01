@@ -43,44 +43,58 @@ func openDB(root string) (*sql.DB, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	// The cache must never be committed by accident (`git add -A` would take a multi-megabyte index along), so the
-	// directory ignores itself; nobody has to remember to edit the repository's .gitignore.
-	if ignore := filepath.Join(root, ".ri", ".gitignore"); !fileExists(ignore) {
-		if err := os.WriteFile(ignore, []byte("# written by rintel: the cache is regenerable and machine-specific\ncache/\n"), 0o644); err != nil {
-			return nil, err
-		}
+	if err := writeCacheIgnore(root); err != nil {
+		return nil, err
 	}
 	path := filepath.Join(dir, "index.db")
 	for attempt := 0; ; attempt++ {
-		db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
-		if err != nil {
-			return nil, err
-		}
-		var v int
-		if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
-			if damaged(err) && attempt == 0 { // the index is a cache: a broken one is thrown away and built again
-				v = -1
-			} else {
-				return nil, err
-			}
-		}
-		if v == schemaVersion {
-			return db, nil
-		}
-		if v == 0 {
-			if _, err := db.Exec(schema + fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
-				return nil, err
-			}
-			return db, nil
-		}
-		db.Close()
-		if attempt > 0 {
-			return nil, fmt.Errorf("cannot reset %s", path)
+		if db, err := openIndexDB(path, attempt); db != nil || err != nil {
+			return db, err
 		}
 		for _, f := range []string{path, path + "-wal", path + "-shm"} {
 			os.Remove(f)
 		}
 	}
+}
+
+// The cache must never be committed by accident (`git add -A` would take a multi-megabyte index along), so the
+// directory ignores itself; nobody has to remember to edit the repository's .gitignore.
+func writeCacheIgnore(root string) error {
+	if ignore := filepath.Join(root, ".ri", ".gitignore"); !fileExists(ignore) {
+		return os.WriteFile(ignore, []byte("# written by rintel: the cache is regenerable and machine-specific\ncache/\n"), 0o644)
+	}
+	return nil
+}
+
+// openIndexDB opens the index at the current schema, creating it when empty. It returns nil, nil when the file
+// must be deleted and opened again.
+func openIndexDB(path string, attempt int) (*sql.DB, error) {
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	if err != nil {
+		return nil, err
+	}
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		if damaged(err) && attempt == 0 { // the index is a cache: a broken one is thrown away and built again
+			v = -1
+		} else {
+			return nil, err
+		}
+	}
+	if v == schemaVersion {
+		return db, nil
+	}
+	if v == 0 {
+		if _, err := db.Exec(schema + fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+			return nil, err
+		}
+		return db, nil
+	}
+	db.Close()
+	if attempt > 0 {
+		return nil, fmt.Errorf("cannot reset %s", path)
+	}
+	return nil, nil
 }
 
 // latestScan returns 0 when the repository has never been scanned.

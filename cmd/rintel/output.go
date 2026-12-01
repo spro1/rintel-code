@@ -53,76 +53,93 @@ func writeDeps(w io.Writer, d *DepsResult, format string) {
 	label := func(p string) string { return pkgLabel(prefix, p) }
 	switch format {
 	case "dot":
-		fmt.Fprintln(w, "digraph dependencies {\n  rankdir=LR;\n  node [shape=box, fontname=\"Helvetica\"];")
-		for _, p := range d.Packages {
-			fmt.Fprintf(w, "  %q;\n", label(p))
-		}
-		for _, e := range d.Dependencies {
-			attr := ""
-			if e.InCycle {
-				attr = ", color=red, style=dashed"
-			}
-			fmt.Fprintf(w, "  %q -> %q [label=%d%s];\n", label(e.From), label(e.To), e.Count, attr)
-		}
-		fmt.Fprintln(w, "}")
+		writeDepsDot(w, d, label)
 	case "mermaid":
-		id := map[string]string{}
-		fmt.Fprintln(w, "graph LR")
-		for i, p := range d.Packages {
-			id[p] = fmt.Sprintf("p%d", i)
-			fmt.Fprintf(w, "  %s[%q]\n", id[p], label(p))
-		}
-		for _, e := range d.Dependencies {
-			arrow := "-->"
-			if e.InCycle {
-				arrow = "-.->"
-			}
-			fmt.Fprintf(w, "  %s %s|%d| %s\n", id[e.From], arrow, e.Count, id[e.To])
-		}
+		writeDepsMermaid(w, d, label)
 	default:
-		fmt.Fprintf(w, tr("%d packages · %d dependencies · %d package cycles · %d class cycles\n", "패키지 %d개 · 의존 %d개 · 패키지 순환 %d개 · 클래스 순환 %d개\n"),
-			len(d.Packages), len(d.Dependencies), len(d.PackageCycles), len(d.ClassCycles))
-		deps := append([]PackageDep{}, d.Dependencies...)
-		sort.SliceStable(deps, func(i, j int) bool { return deps[i].Count > deps[j].Count })
-		width := 0
-		for _, e := range deps {
-			width = max(width, len(label(e.From))+len(label(e.To)))
+		writeDepsText(w, d, label)
+		writeDepsCycles(w, d, label)
+	}
+}
+
+func writeDepsDot(w io.Writer, d *DepsResult, label func(string) string) {
+	fmt.Fprintln(w, "digraph dependencies {\n  rankdir=LR;\n  node [shape=box, fontname=\"Helvetica\"];")
+	for _, p := range d.Packages {
+		fmt.Fprintf(w, "  %q;\n", label(p))
+	}
+	for _, e := range d.Dependencies {
+		attr := ""
+		if e.InCycle {
+			attr = ", color=red, style=dashed"
 		}
-		for _, e := range deps {
-			mark := ""
-			if e.InCycle {
-				mark = tr("  (in a cycle)", "  (순환)")
-			}
-			fmt.Fprintf(w, "  %s → %s%s  %d%s\n", label(e.From), label(e.To), strings.Repeat(" ", width-len(label(e.From))-len(label(e.To))), e.Count, mark)
+		fmt.Fprintf(w, "  %q -> %q [label=%d%s];\n", label(e.From), label(e.To), e.Count, attr)
+	}
+	fmt.Fprintln(w, "}")
+}
+
+func writeDepsMermaid(w io.Writer, d *DepsResult, label func(string) string) {
+	id := map[string]string{}
+	fmt.Fprintln(w, "graph LR")
+	for i, p := range d.Packages {
+		id[p] = fmt.Sprintf("p%d", i)
+		fmt.Fprintf(w, "  %s[%q]\n", id[p], label(p))
+	}
+	for _, e := range d.Dependencies {
+		arrow := "-->"
+		if e.InCycle {
+			arrow = "-.->"
 		}
-		for i, c := range d.PackageCycles {
-			if i == 0 {
-				fmt.Fprintln(w, tr("\nPackage cycles", "\n패키지 순환"))
-			}
-			var names []string
-			for _, p := range c {
-				names = append(names, label(p))
-			}
-			fmt.Fprintf(w, "  %d. %s\n", i+1, strings.Join(names, " ⇄ "))
+		fmt.Fprintf(w, "  %s %s|%d| %s\n", id[e.From], arrow, e.Count, id[e.To])
+	}
+}
+
+// writeDepsText lists the package dependencies, heaviest first.
+func writeDepsText(w io.Writer, d *DepsResult, label func(string) string) {
+	fmt.Fprintf(w, tr("%d packages · %d dependencies · %d package cycles · %d class cycles\n", "패키지 %d개 · 의존 %d개 · 패키지 순환 %d개 · 클래스 순환 %d개\n"),
+		len(d.Packages), len(d.Dependencies), len(d.PackageCycles), len(d.ClassCycles))
+	deps := append([]PackageDep{}, d.Dependencies...)
+	sort.SliceStable(deps, func(i, j int) bool { return deps[i].Count > deps[j].Count })
+	width := 0
+	for _, e := range deps {
+		width = max(width, len(label(e.From))+len(label(e.To)))
+	}
+	for _, e := range deps {
+		mark := ""
+		if e.InCycle {
+			mark = tr("  (in a cycle)", "  (순환)")
 		}
-		for i, c := range d.ClassCycles {
-			if i == 0 {
-				fmt.Fprintln(w, tr("\nClass cycles", "\n클래스 순환"))
-			}
-			if i == 20 {
-				fmt.Fprintf(w, tr("  … %d more (--format json for all)\n", "  … %d개 더 (전체는 --format json)\n"), len(d.ClassCycles)-20)
+		fmt.Fprintf(w, "  %s → %s%s  %d%s\n", label(e.From), label(e.To), strings.Repeat(" ", width-len(label(e.From))-len(label(e.To))), e.Count, mark)
+	}
+}
+
+func writeDepsCycles(w io.Writer, d *DepsResult, label func(string) string) {
+	for i, c := range d.PackageCycles {
+		if i == 0 {
+			fmt.Fprintln(w, tr("\nPackage cycles", "\n패키지 순환"))
+		}
+		var names []string
+		for _, p := range c {
+			names = append(names, label(p))
+		}
+		fmt.Fprintf(w, "  %d. %s\n", i+1, strings.Join(names, " ⇄ "))
+	}
+	for i, c := range d.ClassCycles {
+		if i == 0 {
+			fmt.Fprintln(w, tr("\nClass cycles", "\n클래스 순환"))
+		}
+		if i == 20 {
+			fmt.Fprintf(w, tr("  … %d more (--format json for all)\n", "  … %d개 더 (전체는 --format json)\n"), len(d.ClassCycles)-20)
+			break
+		}
+		var names []string
+		for j, id := range c {
+			if j == 8 {
+				names = append(names, fmt.Sprintf("+%d", len(c)-8))
 				break
 			}
-			var names []string
-			for j, id := range c {
-				if j == 8 {
-					names = append(names, fmt.Sprintf("+%d", len(c)-8))
-					break
-				}
-				names = append(names, short(id))
-			}
-			fmt.Fprintf(w, "  %d. %s\n", i+1, strings.Join(names, " ⇄ "))
+			names = append(names, short(id))
 		}
+		fmt.Fprintf(w, "  %d. %s\n", i+1, strings.Join(names, " ⇄ "))
 	}
 }
 
@@ -135,21 +152,7 @@ func writeChecks(w io.Writer, c *CheckResult) {
 		if r.Count == 0 {
 			continue
 		}
-		fmt.Fprintf(w, "%s  %d  %s\n", r.ID, r.Count, strings.TrimSpace(r.Title+"  "+r.CWE))
-		if fix := ruleFix[r.ID]; fix[0] != "" {
-			fmt.Fprintf(w, "  %s %s\n", tr("fix:", "수정:"), tr(fix[0], fix[1]))
-		}
-		for i, f := range by[r.ID] {
-			if i == 15 {
-				fmt.Fprintf(w, tr("  … %d more (--format json for all)\n", "  … %d건 더 (전체는 --format json)\n"), len(by[r.ID])-15)
-				break
-			}
-			at := ""
-			if f.File != "" {
-				at = loc(&Location{File: f.File, StartLine: f.Line}) + "  "
-			}
-			fmt.Fprintf(w, "  %s%s\n", at, f.Message)
-		}
+		writeCheckRule(w, r, by[r.ID])
 	}
 	if len(c.Disabled) > 0 { // a gate that was switched off should not look like a gate that passed
 		fmt.Fprintf(w, tr("\nswitched off in .ri/config.json: %s\n", "\n.ri/config.json에서 끈 규칙: %s\n"), strings.Join(c.Disabled, ", "))
@@ -164,6 +167,25 @@ func writeChecks(w io.Writer, c *CheckResult) {
 	if d := c.Debt; d != nil && d.DevMinutes > 0 {
 		fmt.Fprintf(w, tr("technical debt (whole repository): %.1f%% · grade %s · %s to fix, %s to write anew\n", "기술부채(저장소 전체): %.1f%% · 등급 %s · 고치는 데 %s, 새로 쓰는 데 %s\n"),
 			d.Ratio, d.Grade, hours(d.Minutes), hours(d.DevMinutes))
+	}
+}
+
+// writeCheckRule prints one rule that has findings: its fix and the first of its findings.
+func writeCheckRule(w io.Writer, r RuleSummary, findings []Finding) {
+	fmt.Fprintf(w, "%s  %d  %s\n", r.ID, r.Count, strings.TrimSpace(r.Title+"  "+r.CWE))
+	if fix := ruleFix[r.ID]; fix[0] != "" {
+		fmt.Fprintf(w, "  %s %s\n", tr("fix:", "수정:"), tr(fix[0], fix[1]))
+	}
+	for i, f := range findings {
+		if i == 15 {
+			fmt.Fprintf(w, tr("  … %d more (--format json for all)\n", "  … %d건 더 (전체는 --format json)\n"), len(findings)-15)
+			break
+		}
+		at := ""
+		if f.File != "" {
+			at = loc(&Location{File: f.File, StartLine: f.Line}) + "  "
+		}
+		fmt.Fprintf(w, "  %s%s\n", at, f.Message)
 	}
 }
 
@@ -209,83 +231,93 @@ func writeSARIF(w io.Writer, c *CheckResult) {
 }
 
 func writeImpact(w io.Writer, r *ImpactResult, markdown bool) {
-	h := func(en, ko string, n int) {
-		if markdown {
-			fmt.Fprintf(w, "\n### %s (%d)\n\n", tr(en, ko), n)
-		} else {
-			fmt.Fprintf(w, "\n%s (%d)\n", tr(en, ko), n)
-		}
-	}
-	item := func(left, right string) {
-		if markdown {
-			fmt.Fprintf(w, "- `%s` — %s\n", left, right)
-		} else {
-			fmt.Fprintf(w, "  %s  %s\n", left, right)
-		}
-	}
 	if markdown {
 		fmt.Fprintf(w, "## %s\n\n", tr("Impact of this change", "이 변경의 영향"))
 	}
 	fmt.Fprintf(w, tr("Compared with %s: %d files changed, %d symbols changed, %d affected, %d endpoints, %d tests reach it.\n",
 		"%s 대비: 파일 %d개 변경, 심볼 %d개 변경, 영향받는 심볼 %d개, 엔드포인트 %d개, 닿는 테스트 %d개.\n"),
 		r.Base, len(r.ChangedFiles), len(r.Changed), len(r.Affected), len(r.Endpoints), len(r.Tests))
-	where := func(s Symbol) string {
-		if s.Location == nil {
-			return ""
-		}
-		return loc(s.Location)
-	}
-	list := func(xs []ImpactSymbol, depth bool) {
-		for i, x := range xs {
-			if i == 40 {
-				fmt.Fprintf(w, tr("  … %d more (--format json for all)\n", "  … %d개 더 (전체는 --format json)\n"), len(xs)-40)
-				break
-			}
-			right := where(x.Symbol)
-			if depth {
-				right = fmt.Sprintf(tr("%d step(s) away", "%d단계"), x.Depth) + "  " + right
-				if x.Evidence == "heuristic" {
-					right += "  ~" + tr("inferred path", "추정 경로")
-				}
-			}
-			if x.MinTests > 1 {
-				right += fmt.Sprintf(tr("  complexity %d: at least %d test cases to run every branch", "  복잡도 %d: 모든 분기를 지나려면 테스트 케이스 최소 %d개"), x.MinTests, x.MinTests)
-			}
-			item(short(x.Symbol.ID), right)
-		}
-	}
 	if len(r.Changed) > 0 {
-		h("Changed", "변경된 심볼", len(r.Changed))
-		list(r.Changed, false)
+		impactHeading(w, markdown, "Changed", "변경된 심볼", len(r.Changed))
+		impactList(w, markdown, r.Changed, false)
 	}
 	if len(r.Affected) > 0 {
-		h("Affected", "영향받는 심볼", len(r.Affected))
-		list(r.Affected, true)
+		impactHeading(w, markdown, "Affected", "영향받는 심볼", len(r.Affected))
+		impactList(w, markdown, r.Affected, true)
 	}
 	if len(r.Endpoints) > 0 {
-		h("Endpoints", "엔드포인트", len(r.Endpoints))
+		impactHeading(w, markdown, "Endpoints", "엔드포인트", len(r.Endpoints))
 		for _, e := range r.Endpoints {
-			item(e.Method+" "+e.Path, handlerLabel(e.Handler))
+			impactItem(w, markdown, e.Method+" "+e.Path, handlerLabel(e.Handler))
 		}
 	}
 	if len(r.Tests) > 0 {
-		h("Tests that reach the change", "변경에 닿는 테스트", len(r.Tests))
-		list(r.Tests, true)
+		impactHeading(w, markdown, "Tests that reach the change", "변경에 닿는 테스트", len(r.Tests))
+		impactList(w, markdown, r.Tests, true)
 	}
-	if len(r.NotAnalyzed) > 0 {
-		h("Changed files not in the index", "인덱스에 없는 변경 파일", len(r.NotAnalyzed))
-		for i, f := range r.NotAnalyzed {
-			if i == 15 {
-				fmt.Fprintf(w, "  … +%d\n", len(r.NotAnalyzed)-15)
-				break
-			}
-			item(f, tr("deleted, not source, or a language rintel does not read", "삭제됐거나, 소스가 아니거나, 분석하지 않는 언어"))
-		}
-	}
+	impactNotAnalyzed(w, markdown, r.NotAnalyzed)
 	if r.Truncated {
 		fmt.Fprintln(w, tr("\nThe search stopped at the depth limit; raise --depth to follow further.", "\n깊이 제한에서 탐색을 멈췄습니다. 더 따라가려면 --depth를 올리세요."))
 	}
 	if len(r.Changed) == 0 && len(r.ChangedFiles) == 0 {
 		fmt.Fprintln(w, tr("No changes against this base.", "이 기준 대비 변경이 없습니다."))
+	}
+}
+
+func impactHeading(w io.Writer, markdown bool, en, ko string, n int) {
+	if markdown {
+		fmt.Fprintf(w, "\n### %s (%d)\n\n", tr(en, ko), n)
+	} else {
+		fmt.Fprintf(w, "\n%s (%d)\n", tr(en, ko), n)
+	}
+}
+
+func impactItem(w io.Writer, markdown bool, left, right string) {
+	if markdown {
+		fmt.Fprintf(w, "- `%s` — %s\n", left, right)
+	} else {
+		fmt.Fprintf(w, "  %s  %s\n", left, right)
+	}
+}
+
+func impactList(w io.Writer, markdown bool, xs []ImpactSymbol, depth bool) {
+	for i, x := range xs {
+		if i == 40 {
+			fmt.Fprintf(w, tr("  … %d more (--format json for all)\n", "  … %d개 더 (전체는 --format json)\n"), len(xs)-40)
+			break
+		}
+		impactItem(w, markdown, short(x.Symbol.ID), impactDetail(x, depth))
+	}
+}
+
+// impactDetail is what a listed symbol's line says after its name: distance, location, test cases needed.
+func impactDetail(x ImpactSymbol, depth bool) string {
+	right := ""
+	if x.Symbol.Location != nil {
+		right = loc(x.Symbol.Location)
+	}
+	if depth {
+		right = fmt.Sprintf(tr("%d step(s) away", "%d단계"), x.Depth) + "  " + right
+		if x.Evidence == "heuristic" {
+			right += "  ~" + tr("inferred path", "추정 경로")
+		}
+	}
+	if x.MinTests > 1 {
+		right += fmt.Sprintf(tr("  complexity %d: at least %d test cases to run every branch", "  복잡도 %d: 모든 분기를 지나려면 테스트 케이스 최소 %d개"), x.MinTests, x.MinTests)
+	}
+	return right
+}
+
+func impactNotAnalyzed(w io.Writer, markdown bool, files []string) {
+	if len(files) == 0 {
+		return
+	}
+	impactHeading(w, markdown, "Changed files not in the index", "인덱스에 없는 변경 파일", len(files))
+	for i, f := range files {
+		if i == 15 {
+			fmt.Fprintf(w, "  … +%d\n", len(files)-15)
+			break
+		}
+		impactItem(w, markdown, f, tr("deleted, not source, or a language rintel does not read", "삭제됐거나, 소스가 아니거나, 분석하지 않는 언어"))
 	}
 }

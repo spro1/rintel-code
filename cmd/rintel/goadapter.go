@@ -49,44 +49,102 @@ func parseGoMod(dir string) (*goMod, error) {
 	m := &goMod{dir: dir, requires: map[string]string{}, replaces: map[string]string{}}
 	block := ""
 	for _, line := range strings.Split(string(b), "\n") {
-		if i := strings.Index(line, "//"); i >= 0 {
-			line = line[:i]
-		}
-		f := strings.Fields(line)
-		if len(f) == 0 {
-			continue
-		}
-		if block != "" {
-			if f[0] == ")" {
-				block = ""
-				continue
-			}
-			f = append([]string{block}, f...)
-		} else if len(f) == 2 && f[1] == "(" {
-			block = f[0]
-			continue
-		}
-		switch {
-		case f[0] == "module" && len(f) >= 2:
-			m.path = strings.Trim(f[1], `"`)
-		case f[0] == "require" && len(f) >= 3:
-			m.requires[f[1]] = f[2]
-		case f[0] == "replace":
-			for i, x := range f {
-				if x == "=>" && i+1 < len(f) {
-					target := f[i+1]
-					if i+2 < len(f) {
-						target += "@" + f[i+2]
-					}
-					m.replaces[f[1]] = target
-				}
-			}
+		var f []string
+		if f, block = goModFields(line, block); f != nil {
+			m.directive(f)
 		}
 	}
 	if m.path == "" {
 		return nil, fmt.Errorf("%s: no module line", filepath.Join(dir, "go.mod"))
 	}
 	return m, nil
+}
+
+// goModFields splits one go.mod line, prefixed with the directive of the block it is in; nil for a line that declares
+// nothing. It returns the block the next line is in.
+func goModFields(line, block string) ([]string, string) {
+	if i := strings.Index(line, "//"); i >= 0 {
+		line = line[:i]
+	}
+	f := strings.Fields(line)
+	switch {
+	case len(f) == 0:
+		return nil, block
+	case block != "" && f[0] == ")":
+		return nil, ""
+	case block != "":
+		return append([]string{block}, f...), block
+	case len(f) == 2 && f[1] == "(":
+		return nil, f[0]
+	}
+	return f, block
+}
+
+// directive records one module, require or replace directive.
+func (m *goMod) directive(f []string) {
+	switch {
+	case f[0] == "module" && len(f) >= 2:
+		m.path = strings.Trim(f[1], `"`)
+	case f[0] == "require" && len(f) >= 3:
+		m.requires[f[1]] = f[2]
+	case f[0] == "replace":
+		for i, x := range f {
+			if x == "=>" && i+1 < len(f) {
+				m.replaces[f[1]] = goModTarget(f[i+1:])
+			}
+		}
+	}
+}
+
+// goModTarget is the right-hand side of a replace: a directory, or "path@version".
+func goModTarget(f []string) string {
+	if len(f) > 1 {
+		return f[0] + "@" + f[1]
+	}
+	return f[0]
+}
+
+// owns tells whether an import path is in the module itself.
+func (m *goMod) owns(p string) bool { return p == m.path || strings.HasPrefix(p, m.path+"/") }
+
+// provider is the longest required or replaced module path that contains import path p, or "".
+func (m *goMod) provider(p string) string {
+	best := ""
+	consider := func(mod string) {
+		if (p == mod || strings.HasPrefix(p, mod+"/")) && len(mod) > len(best) {
+			best = mod
+		}
+	}
+	for mod := range m.requires {
+		consider(mod)
+	}
+	for mod := range m.replaces {
+		consider(mod)
+	}
+	return best
+}
+
+// depDir maps an import path of a dependency to its directory: a local replacement or the module cache.
+func (m *goMod) depDir(p, modcache string) string {
+	best := m.provider(p)
+	if best == "" {
+		return ""
+	}
+	rest := strings.TrimPrefix(strings.TrimPrefix(p, best), "/")
+	target, version := best, m.requires[best]
+	if r, ok := m.replaces[best]; ok {
+		if strings.HasPrefix(r, ".") || strings.HasPrefix(r, "/") { // replaced by a local directory
+			if !filepath.IsAbs(r) {
+				r = filepath.Join(m.dir, r)
+			}
+			return filepath.Join(r, rest)
+		}
+		target, version, _ = strings.Cut(r, "@")
+	}
+	if d := filepath.Join(modcache, escapeModPath(target)+"@"+version, rest); isDir(d) {
+		return d
+	}
+	return ""
 }
 
 // goEnv asks the installed toolchain where the standard library and the module cache are.
@@ -158,49 +216,29 @@ func escapeModPath(p string) string { // the module cache spells upper-case lett
 
 // dirFor maps an import path to a source directory: the module itself, a vendor copy, the standard library, or the module cache.
 func (l *goLoader) dirFor(p string) (dir string, repo bool) {
-	if p == l.mod.path || strings.HasPrefix(p, l.mod.path+"/") {
+	if l.mod.owns(p) {
 		return filepath.Join(l.mod.dir, strings.TrimPrefix(strings.TrimPrefix(p, l.mod.path), "/")), true
 	}
-	if d := filepath.Join(l.mod.dir, "vendor", p); isDir(d) {
+	if d := l.stdOrVendorDir(p); d != "" {
 		return d, false
+	}
+	return l.mod.depDir(p, l.modcache), false
+}
+
+// stdOrVendorDir finds a package in the module's vendor directory or among the standard library's sources.
+func (l *goLoader) stdOrVendorDir(p string) string {
+	if d := filepath.Join(l.mod.dir, "vendor", p); isDir(d) {
+		return d
 	}
 	if first, _, _ := strings.Cut(p, "/"); !strings.Contains(first, ".") {
 		if d := filepath.Join(l.goroot, "src", p); isDir(d) {
-			return d, false
+			return d
 		}
 	}
 	if d := filepath.Join(l.goroot, "src", "vendor", p); isDir(d) { // golang.org/x packages the standard library carries
-		return d, false
+		return d
 	}
-	best := ""
-	for m := range l.mod.requires {
-		if (p == m || strings.HasPrefix(p, m+"/")) && len(m) > len(best) {
-			best = m
-		}
-	}
-	for m := range l.mod.replaces {
-		if (p == m || strings.HasPrefix(p, m+"/")) && len(m) > len(best) {
-			best = m
-		}
-	}
-	if best == "" {
-		return "", false
-	}
-	rest := strings.TrimPrefix(strings.TrimPrefix(p, best), "/")
-	target, version := best, l.mod.requires[best]
-	if r, ok := l.mod.replaces[best]; ok {
-		if strings.HasPrefix(r, ".") || strings.HasPrefix(r, "/") { // replaced by a local directory
-			if !filepath.IsAbs(r) {
-				r = filepath.Join(l.mod.dir, r)
-			}
-			return filepath.Join(r, rest), false
-		}
-		target, version, _ = strings.Cut(r, "@")
-	}
-	if d := filepath.Join(l.modcache, escapeModPath(target)+"@"+version, rest); isDir(d) {
-		return d, false
-	}
-	return "", false
+	return ""
 }
 
 func isDir(p string) bool { st, err := os.Stat(p); return err == nil && st.IsDir() }
@@ -246,28 +284,7 @@ func (l *goLoader) load(p string) (*goPkg, error) {
 // check parses and type-checks files as one package. Function bodies are checked only when full is set: that is where
 // the time goes, and an incremental scan needs them for the changed packages alone.
 func (l *goLoader) check(pkg *goPkg, names []string, checkPath string, full bool) {
-	// files are parsed side by side: parsing is most of the work for a package that is only needed for its signatures
-	parsed := make([]*ast.File, len(names))
-	srcs := make([][]byte, len(names))
-	var wg sync.WaitGroup
-	for i, n := range names {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			parseSlots <- struct{}{}
-			defer func() { <-parseSlots }()
-			abs := filepath.Join(pkg.dir, n)
-			var src any
-			if full { // emitted files are read once: the parser, the line counts and unresolved-call texts share the bytes
-				if b, err := os.ReadFile(abs); err == nil {
-					srcs[i], src = b, b
-				}
-			}
-			// unreadable files give nil; a file with syntax errors still yields a partial tree
-			parsed[i], _ = parser.ParseFile(l.fset, abs, src, parser.ParseComments|parser.SkipObjectResolution)
-		}()
-	}
-	wg.Wait()
+	parsed, srcs := l.parse(pkg.dir, names, full)
 	for i, n := range names {
 		f, abs := parsed[i], filepath.Join(pkg.dir, n)
 		if f == nil {
@@ -276,11 +293,7 @@ func (l *goLoader) check(pkg *goPkg, names []string, checkPath string, full bool
 		if srcs[i] != nil {
 			l.src[abs] = srcs[i]
 		}
-		pkg.files = append(pkg.files, f)
-		pkg.names = append(pkg.names, abs)
-		for _, im := range f.Imports {
-			pkg.imports = append(pkg.imports, strings.Trim(im.Path.Value, `"`))
-		}
+		pkg.addFile(f, abs)
 	}
 	conf := types.Config{Importer: l, FakeImportC: true, IgnoreFuncBodies: !full, Error: func(error) {}, Sizes: types.SizesFor("gc", build.Default.GOARCH)}
 	if full {
@@ -292,6 +305,42 @@ func (l *goLoader) check(pkg *goPkg, names []string, checkPath string, full bool
 	}
 	if pkg.repo && pkg.types != nil {
 		l.registerFields(pkg.types)
+	}
+}
+
+// parse reads the named files of dir side by side: parsing is most of the work for a package that is only needed for
+// its signatures. The sources are kept (parallel to the trees) only when full is set.
+func (l *goLoader) parse(dir string, names []string, full bool) ([]*ast.File, [][]byte) {
+	parsed := make([]*ast.File, len(names))
+	srcs := make([][]byte, len(names))
+	var wg sync.WaitGroup
+	for i, n := range names {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			parseSlots <- struct{}{}
+			defer func() { <-parseSlots }()
+			abs := filepath.Join(dir, n)
+			var src any
+			if full { // emitted files are read once: the parser, the line counts and unresolved-call texts share the bytes
+				if b, err := os.ReadFile(abs); err == nil {
+					srcs[i], src = b, b
+				}
+			}
+			// unreadable files give nil; a file with syntax errors still yields a partial tree
+			parsed[i], _ = parser.ParseFile(l.fset, abs, src, parser.ParseComments|parser.SkipObjectResolution)
+		}()
+	}
+	wg.Wait()
+	return parsed, srcs
+}
+
+// addFile adds a parsed file (abs is its path) and the paths it imports.
+func (pkg *goPkg) addFile(f *ast.File, abs string) {
+	pkg.files = append(pkg.files, f)
+	pkg.names = append(pkg.names, abs)
+	for _, im := range f.Imports {
+		pkg.imports = append(pkg.imports, strings.Trim(im.Path.Value, `"`))
 	}
 }
 
@@ -342,60 +391,81 @@ func namedOf(t types.Type) *types.Named {
 func (l *goLoader) objID(obj types.Object) string {
 	switch o := obj.(type) {
 	case *types.Func:
-		o = o.Origin()
-		if sig, ok := o.Type().(*types.Signature); ok && sig.Recv() != nil {
-			if n := namedOf(sig.Recv().Type()); n != nil && n.Obj().Pkg() != nil {
-				return goID(n.Obj().Pkg().Path(), n.Obj().Name()) + "#" + o.Name()
-			} else if n != nil { // universe: error.Error
-				return "go:builtin." + n.Obj().Name() + "#" + o.Name()
-			}
-			return ""
-		}
-		if o.Pkg() == nil || o.Parent() != o.Pkg().Scope() || o.Name() == "init" || o.Name() == "_" {
-			return ""
-		}
-		return goID(o.Pkg().Path(), o.Name())
+		return goFuncID(o.Origin())
 	case *types.TypeName:
-		if o.Pkg() == nil || o.Parent() != o.Pkg().Scope() {
-			return ""
-		}
-		return goID(o.Pkg().Path(), o.Name())
+		return goPkgLevelID(o)
 	case *types.Var:
 		if o.IsField() {
 			return l.fieldOwner[o.Origin()]
 		}
-		if o.Pkg() == nil || o.Parent() != o.Pkg().Scope() || o.Name() == "_" {
-			return ""
-		}
-		return goID(o.Pkg().Path(), o.Name())
+		return goNamedPkgLevelID(o)
 	case *types.Const:
-		if o.Pkg() == nil || o.Parent() != o.Pkg().Scope() || o.Name() == "_" {
-			return ""
-		}
-		return goID(o.Pkg().Path(), o.Name())
+		return goNamedPkgLevelID(o)
 	}
 	return ""
 }
 
-// repoPackages lists the import paths of every package directory in the module.
-func (l *goLoader) repoPackages() []string {
+// goFuncID is the ID of a method, or of a package-level function other than init.
+func goFuncID(o *types.Func) string {
+	if sig, ok := o.Type().(*types.Signature); ok && sig.Recv() != nil {
+		return goMethodID(sig.Recv().Type(), o.Name())
+	}
+	if o.Name() == "init" {
+		return ""
+	}
+	return goNamedPkgLevelID(o)
+}
+
+func goMethodID(recv types.Type, name string) string {
+	n := namedOf(recv)
+	switch {
+	case n == nil:
+		return ""
+	case n.Obj().Pkg() == nil: // universe: error.Error
+		return "go:builtin." + n.Obj().Name() + "#" + name
+	}
+	return goID(n.Obj().Pkg().Path(), n.Obj().Name()) + "#" + name
+}
+
+// goPkgLevelID is the ID of an object declared at package level, or "".
+func goPkgLevelID(o types.Object) string {
+	if o.Pkg() == nil || o.Parent() != o.Pkg().Scope() {
+		return ""
+	}
+	return goID(o.Pkg().Path(), o.Name())
+}
+
+// goNamedPkgLevelID is goPkgLevelID for a declaration that may be the blank identifier.
+func goNamedPkgLevelID(o types.Object) string {
+	if o.Name() == "_" {
+		return ""
+	}
+	return goPkgLevelID(o)
+}
+
+// packages lists the import paths of every package directory in the module.
+func (m *goMod) packages() []string {
 	var out []string
-	filepath.WalkDir(l.mod.dir, func(p string, d fs.DirEntry, err error) error {
+	filepath.WalkDir(m.dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			return nil
 		}
-		name := d.Name()
-		if p != l.mod.dir && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "vendor" || name == "testdata" || name == "node_modules" || fileExists(filepath.Join(p, "go.mod"))) {
+		if p != m.dir && goSkippedDir(p, d.Name()) {
 			return filepath.SkipDir
 		}
 		if ms, _ := filepath.Glob(filepath.Join(p, "*.go")); len(ms) > 0 {
-			rel, _ := filepath.Rel(l.mod.dir, p)
-			out = append(out, strings.TrimSuffix(l.mod.path+"/"+filepath.ToSlash(rel), "/."))
+			rel, _ := filepath.Rel(m.dir, p)
+			out = append(out, strings.TrimSuffix(m.path+"/"+filepath.ToSlash(rel), "/."))
 		}
 		return nil
 	})
 	sort.Strings(out)
 	return out
+}
+
+// goSkippedDir tells which directories below the module root hold no package of it.
+func goSkippedDir(p, name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "vendor" || name == "testdata" || name == "node_modules" || fileExists(filepath.Join(p, "go.mod"))
 }
 
 func fileExists(p string) bool { _, err := os.Stat(p); return err == nil }
@@ -411,22 +481,14 @@ func goAdapter(root, modDir string, emit []string) ([]irLine, error) {
 		want[filepath.Join(root, filepath.FromSlash(f))] = true
 	}
 	e := &goEmitter{l: l, want: want, uses: map[string]bool{}}
-	pkgs := l.repoPackages()
+	pkgs := l.mod.packages()
 	dirs := map[string]string{}
 	for _, p := range pkgs {
 		dirs[p], _ = l.dirFor(p)
 	}
-	wantedIn := func(dir string, test bool) bool {
-		for f := range want {
-			if filepath.Dir(f) == dir && strings.HasSuffix(f, "_test.go") == test {
-				return true
-			}
-		}
-		return false
-	}
 	l.targets = map[string]bool{}
 	for _, p := range pkgs {
-		l.targets[p] = wantedIn(dirs[p], false)
+		l.targets[p] = goWantedIn(want, dirs[p], false)
 	}
 	// Every package of the module is loaded before anything is emitted, so "which interfaces does this type satisfy"
 	// sees the whole module whatever the order, and whether the scan is full or incremental.
@@ -434,32 +496,49 @@ func goAdapter(root, modDir string, emit []string) ([]irLine, error) {
 		l.load(p)
 	}
 	for _, p := range pkgs {
-		if pkg := l.pkgs[p]; l.targets[p] && pkg != nil && pkg.types != nil {
-			e.pkg(pkg, false)
-			l.release(pkg)
-		}
-		if !wantedIn(dirs[p], true) {
-			continue
-		}
-		// tests: the package again with its _test.go files, and the external test package
-		bp, _ := l.ctx.ImportDir(dirs[p], 0)
-		if bp == nil {
-			continue
-		}
-		if len(bp.TestGoFiles) > 0 {
-			tp := &goPkg{path: p, dir: dirs[p], repo: true}
-			l.check(tp, append(append([]string{}, bp.GoFiles...), bp.TestGoFiles...), p, true)
-			e.pkg(tp, true) // the non-test files are emitted from the importable package
-			l.release(tp)
-		}
-		if len(bp.XTestGoFiles) > 0 {
-			xp := &goPkg{path: p + "_test", dir: dirs[p], repo: true}
-			l.check(xp, bp.XTestGoFiles, p+"_test", true)
-			e.pkg(xp, true)
-			l.release(xp)
-		}
+		goEmitPackage(e, p, dirs[p])
 	}
 	return e.out, nil
+}
+
+// goWantedIn tells whether a file to emit is in dir, among its tests or among its other files.
+func goWantedIn(want map[string]bool, dir string, test bool) bool {
+	for f := range want {
+		if filepath.Dir(f) == dir && strings.HasSuffix(f, "_test.go") == test {
+			return true
+		}
+	}
+	return false
+}
+
+// goEmitPackage emits the wanted files of one package of the module: the package itself, then its tests.
+func goEmitPackage(e *goEmitter, p, dir string) {
+	l := e.l
+	if pkg := l.pkgs[p]; l.targets[p] && pkg != nil && pkg.types != nil {
+		e.pkg(pkg, false)
+		l.release(pkg)
+	}
+	if !goWantedIn(e.want, dir, true) {
+		return
+	}
+	// tests: the package again with its _test.go files, and the external test package
+	bp, _ := l.ctx.ImportDir(dir, 0)
+	if bp == nil {
+		return
+	}
+	if len(bp.TestGoFiles) > 0 { // the non-test files are emitted from the importable package
+		goEmitTests(e, &goPkg{path: p, dir: dir, repo: true}, append(append([]string{}, bp.GoFiles...), bp.TestGoFiles...))
+	}
+	if len(bp.XTestGoFiles) > 0 {
+		goEmitTests(e, &goPkg{path: p + "_test", dir: dir, repo: true}, bp.XTestGoFiles)
+	}
+}
+
+// goEmitTests checks a test package from the named files and emits its test files.
+func goEmitTests(e *goEmitter, tp *goPkg, names []string) {
+	e.l.check(tp, names, tp.path, true)
+	e.pkg(tp, true)
+	e.l.release(tp)
 }
 
 type goEmitter struct {
@@ -470,7 +549,9 @@ type goEmitter struct {
 	done map[string]bool
 	// interfaces a type could satisfy, listed once per package instead of once per type
 	ifaces map[*types.Package][]goIface
-	scopes map[*goPkg][]*types.Package
+	cands  map[*goPkg][]goIface
+	p      *goPkg // the package being emitted
+	file   string // the file being emitted, relative to the root
 }
 
 type goIface struct {
@@ -486,24 +567,31 @@ func (e *goEmitter) interfacesOf(pkg *types.Package) []goIface {
 	}
 	list := []goIface{}
 	for _, name := range pkg.Scope().Names() {
-		tn, ok := pkg.Scope().Lookup(name).(*types.TypeName)
-		if !ok {
-			continue
+		if it, ok := goIfaceOf(pkg.Scope().Lookup(name), goID(pkg.Path(), name)); ok {
+			list = append(list, it)
 		}
-		iface, ok := tn.Type().Underlying().(*types.Interface)
-		if !ok || iface.NumMethods() == 0 {
-			continue
-		}
-		if n, ok := tn.Type().(*types.Named); ok && n.TypeParams().Len() > 0 {
-			continue
-		}
-		list = append(list, goIface{tn, iface, goID(pkg.Path(), name)})
 	}
 	if e.ifaces == nil {
 		e.ifaces = map[*types.Package][]goIface{}
 	}
 	e.ifaces[pkg] = list
 	return list
+}
+
+// goIfaceOf tells whether a package-level object is a non-generic interface with methods.
+func goIfaceOf(obj types.Object, id string) (goIface, bool) {
+	tn, ok := obj.(*types.TypeName)
+	if !ok {
+		return goIface{}, false
+	}
+	iface, ok := tn.Type().Underlying().(*types.Interface)
+	if !ok || iface.NumMethods() == 0 {
+		return goIface{}, false
+	}
+	if n, ok := tn.Type().(*types.Named); ok && n.TypeParams().Len() > 0 {
+		return goIface{}, false
+	}
+	return goIface{tn, iface, id}, true
 }
 
 func (e *goEmitter) rel(abs string) string {
@@ -516,23 +604,27 @@ func (e *goEmitter) rng(from, to token.Pos) []int {
 	return []int{a.Line, a.Column, b.Line, b.Column}
 }
 
-func (e *goEmitter) symbol(id, typ, parent, file string, from, to token.Pos, attrs map[string]any) {
+// symbol writes s (its ID, Type, Parent and Range) as a symbol of the current file with attrs, once per ID.
+func (e *goEmitter) symbol(s irLine, attrs map[string]any) {
 	if e.done == nil {
 		e.done = map[string]bool{}
 	}
-	if e.done[id] {
+	if e.done[s.ID] {
 		return
 	}
-	e.done[id] = true
-	b, _ := json.Marshal(attrs)
-	e.out = append(e.out, irLine{Kind: "symbol", ID: id, Type: typ, Parent: parent, File: file, Range: e.rng(from, to), Attrs: b})
+	e.done[s.ID] = true
+	s.Kind, s.File = "symbol", e.file
+	s.Attrs, _ = json.Marshal(attrs)
+	e.out = append(e.out, s)
 }
 
-func (e *goEmitter) ref(from, to, via, relation, evidence, file string, pos token.Pos) {
-	if from == "" || to == "" {
+// ref writes r (its From, To, Via, Relation and Evidence) as a reference at pos in the current file.
+func (e *goEmitter) ref(r irLine, pos token.Pos) {
+	if r.From == "" || r.To == "" {
 		return
 	}
-	e.out = append(e.out, irLine{Kind: "ref", From: from, To: to, Via: via, Relation: relation, Evidence: evidence, File: file, Range: e.rng(pos, pos)})
+	r.Kind, r.File, r.Range = "ref", e.file, e.rng(pos, pos)
+	e.out = append(e.out, r)
 }
 
 func visibility(name string) []string {
@@ -565,261 +657,313 @@ func recvName(fd *ast.FuncDecl) string {
 	}
 }
 
+func goQual(q *types.Package) string { return q.Name() }
+
+// goTypeStr is the type of an expression as written in its package's terms, or "".
+func goTypeStr(info *types.Info, x ast.Expr) string {
+	if tv, ok := info.Types[x]; ok && tv.Type != nil {
+		return types.TypeString(tv.Type, goQual)
+	}
+	return ""
+}
+
 // pkg emits symbols and references for the wanted files of one checked package.
 func (e *goEmitter) pkg(p *goPkg, testsOnly bool) {
 	if p.types == nil || p.info == nil {
 		return
 	}
-	emits := func(name string) bool { return e.want[name] && (!testsOnly || strings.HasSuffix(name, "_test.go")) }
-	wanted := false
-	for _, n := range p.names {
-		wanted = wanted || emits(n)
-	}
-	if !wanted {
-		return
-	}
-	qual := func(q *types.Package) string { return q.Name() }
-	typeStr := func(x ast.Expr) string {
-		if tv, ok := p.info.Types[x]; ok && tv.Type != nil {
-			return types.TypeString(tv.Type, qual)
-		}
-		return ""
-	}
+	e.p = p
 	for i, f := range p.files {
-		abs := p.names[i]
-		if !emits(abs) {
-			continue
+		if abs := p.names[i]; e.want[abs] && (!testsOnly || strings.HasSuffix(abs, "_test.go")) {
+			e.emitFile(f, abs)
 		}
-		file := e.rel(abs)
-		lines, code, comment, blank := goLineCounts(e.l.src[abs])
-		e.out = append(e.out, irLine{Kind: "file", File: file, Lines: lines, Code: code, Comment: comment, Blank: blank})
-		container := goID(p.path, strings.ReplaceAll(filepath.Base(abs), ".", "_"))
-		e.symbol(container, "class", "", file, f.Pos(), f.End(), map[string]any{"kind": "file", "modifiers": []string{}})
-		for _, d := range f.Decls {
-			switch d := d.(type) {
-			case *ast.FuncDecl:
-				if d.Name.Name == "_" {
-					continue
-				}
-				id, parent := goID(p.path, d.Name.Name), container
-				if r := recvName(d); r != "" {
-					id, parent = goID(p.path, r)+"#"+d.Name.Name, goID(p.path, r)
-				} else if d.Name.Name == "init" {
-					id = container + "#init" // a package may have many
-				}
-				params := []map[string]string{}
-				if d.Type.Params != nil {
-					for _, fl := range d.Type.Params.List {
-						names := fl.Names
-						if len(names) == 0 {
-							names = []*ast.Ident{{Name: "_"}}
-						}
-						for _, n := range names {
-							params = append(params, map[string]string{"name": n.Name, "type": typeStr(fl.Type)})
-						}
-					}
-				}
-				attrs := map[string]any{"modifiers": visibility(d.Name.Name), "params": params}
-				if d.Body != nil {
-					c := &goComplexity{cc: 1}
-					c.block(d.Body, 0)
-					attrs["m"] = map[string]int{"cc": c.cc, "nest": c.max, "stmts": c.stmts}
-					attrs["flow"] = (&goFlow{e: e}).list(d.Body.List)
-				}
-				e.symbol(id, "method", parent, file, d.Pos(), d.End(), attrs)
-				if d.Body != nil {
-					e.refs(p, d.Body, id, file)
-				}
-				e.typeRefs(p, d.Type, id, file)
-			case *ast.GenDecl:
-				for _, spec := range d.Specs {
-					switch s := spec.(type) {
-					case *ast.TypeSpec:
-						e.typeDecl(p, s, d, file)
-					case *ast.ValueSpec:
-						for _, n := range s.Names {
-							if n.Name == "_" {
-								continue
-							}
-							kind := "var"
-							if d.Tok == token.CONST {
-								kind = "const"
-							}
-							t := ""
-							if obj := p.info.Defs[n]; obj != nil {
-								t = types.TypeString(obj.Type(), qual)
-							}
-							e.symbol(goID(p.path, n.Name), "field", container, file, n.Pos(), n.End(), map[string]any{"kind": kind, "type": t, "modifiers": visibility(n.Name)})
-						}
-						for _, v := range s.Values {
-							e.refs(p, v, container, file)
-						}
-						if s.Type != nil {
-							e.typeRefs(p, s.Type, container, file)
-						}
-					}
-				}
+	}
+}
+
+// emitFile emits one file: its line counts, the class that stands for it, and its declarations.
+func (e *goEmitter) emitFile(f *ast.File, abs string) {
+	e.file = e.rel(abs)
+	lines, code, comment, blank := goLineCounts(e.l.src[abs])
+	e.out = append(e.out, irLine{Kind: "file", File: e.file, Lines: lines, Code: code, Comment: comment, Blank: blank})
+	container := goID(e.p.path, strings.ReplaceAll(filepath.Base(abs), ".", "_"))
+	e.symbol(irLine{ID: container, Type: "class", Range: e.rng(f.Pos(), f.End())}, map[string]any{"kind": "file", "modifiers": []string{}})
+	for _, d := range f.Decls {
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			e.funcDecl(d, container)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				e.spec(spec, d, container)
 			}
 		}
 	}
 }
 
-func (e *goEmitter) typeDecl(p *goPkg, s *ast.TypeSpec, d *ast.GenDecl, file string) {
+func (e *goEmitter) funcDecl(d *ast.FuncDecl, container string) {
+	if d.Name.Name == "_" {
+		return
+	}
+	id, parent := goID(e.p.path, d.Name.Name), container
+	if r := recvName(d); r != "" {
+		id, parent = goID(e.p.path, r)+"#"+d.Name.Name, goID(e.p.path, r)
+	} else if d.Name.Name == "init" {
+		id = container + "#init" // a package may have many
+	}
+	attrs := map[string]any{"modifiers": visibility(d.Name.Name), "params": goParams(e.p.info, d.Type)}
+	if d.Body != nil {
+		attrs["m"] = goBodyMetrics(d.Body)
+		attrs["flow"] = (&goFlow{e: e}).list(d.Body.List)
+	}
+	e.symbol(irLine{ID: id, Type: "method", Parent: parent, Range: e.rng(d.Pos(), d.End())}, attrs)
+	if d.Body != nil {
+		e.refs(d.Body, id)
+	}
+	e.typeRefs(d.Type, id)
+}
+
+// goParams lists a function's parameters with their types; an unnamed one is called _.
+func goParams(info *types.Info, ft *ast.FuncType) []map[string]string {
+	params := []map[string]string{}
+	if ft.Params == nil {
+		return params
+	}
+	for _, fl := range ft.Params.List {
+		names := fl.Names
+		if len(names) == 0 {
+			names = []*ast.Ident{{Name: "_"}}
+		}
+		for _, n := range names {
+			params = append(params, map[string]string{"name": n.Name, "type": goTypeStr(info, fl.Type)})
+		}
+	}
+	return params
+}
+
+// goBodyMetrics measures a function body: complexity, deepest nesting and statements.
+func goBodyMetrics(body *ast.BlockStmt) map[string]int {
+	c := &goComplexity{cc: 1}
+	c.block(body, 0)
+	return map[string]int{"cc": c.cc, "nest": c.max, "stmts": c.stmts}
+}
+
+// spec emits one type, var or const declaration of d.
+func (e *goEmitter) spec(spec ast.Spec, d *ast.GenDecl, container string) {
+	switch s := spec.(type) {
+	case *ast.TypeSpec:
+		e.typeDecl(s, d)
+	case *ast.ValueSpec:
+		kind := "var"
+		if d.Tok == token.CONST {
+			kind = "const"
+		}
+		for _, n := range s.Names {
+			if n.Name == "_" {
+				continue
+			}
+			t := ""
+			if obj := e.p.info.Defs[n]; obj != nil {
+				t = types.TypeString(obj.Type(), goQual)
+			}
+			e.symbol(irLine{ID: goID(e.p.path, n.Name), Type: "field", Parent: container, Range: e.rng(n.Pos(), n.End())}, map[string]any{"kind": kind, "type": t, "modifiers": visibility(n.Name)})
+		}
+		for _, v := range s.Values {
+			e.refs(v, container)
+		}
+		if s.Type != nil {
+			e.typeRefs(s.Type, container)
+		}
+	}
+}
+
+func (e *goEmitter) typeDecl(s *ast.TypeSpec, d *ast.GenDecl) {
 	if s.Name.Name == "_" {
 		return
 	}
-	id := goID(p.path, s.Name.Name)
-	kind := "type"
-	from, to := s.Pos(), s.End()
+	id := goID(e.p.path, s.Name.Name)
+	from := s.Pos()
 	if len(d.Specs) == 1 {
 		from = d.Pos()
 	}
+	at := irLine{ID: id, Type: "class", Range: e.rng(from, s.End())}
 	switch t := s.Type.(type) {
 	case *ast.StructType:
-		kind = "struct"
-		e.symbol(id, "class", "", file, from, to, map[string]any{"kind": kind, "modifiers": visibility(s.Name.Name)})
-		for _, fl := range t.Fields.List {
-			if len(fl.Names) == 0 { // embedding is the closest Go has to extends
-				if tv, ok := p.info.Types[fl.Type]; ok {
-					if n := namedOf(tv.Type); n != nil {
-						e.ref(id, e.l.objID(n.Obj()), "", "extends", "declared", file, fl.Pos())
-					}
-				}
-				continue
-			}
-			for _, n := range fl.Names {
-				if n.Name == "_" {
-					continue
-				}
-				ft := ""
-				if tv, ok := p.info.Types[fl.Type]; ok && tv.Type != nil {
-					ft = types.TypeString(tv.Type, func(q *types.Package) string { return q.Name() })
-				}
-				e.symbol(id+"#"+n.Name, "field", id, file, n.Pos(), n.End(), map[string]any{"type": ft, "modifiers": visibility(n.Name)})
-			}
-		}
+		e.symbol(at, map[string]any{"kind": "struct", "modifiers": visibility(s.Name.Name)})
+		e.structFields(t, id)
 	case *ast.InterfaceType:
-		kind = "interface"
-		e.symbol(id, "class", "", file, from, to, map[string]any{"kind": kind, "modifiers": visibility(s.Name.Name)})
-		for _, m := range t.Methods.List {
-			if len(m.Names) == 0 {
-				if tv, ok := p.info.Types[m.Type]; ok {
-					if n := namedOf(tv.Type); n != nil {
-						e.ref(id, e.l.objID(n.Obj()), "", "extends", "declared", file, m.Pos())
-					}
-				}
-				continue
-			}
-			for _, n := range m.Names {
-				e.symbol(id+"#"+n.Name, "method", id, file, m.Pos(), m.End(), map[string]any{"modifiers": append(visibility(n.Name), "abstract"), "params": []any{}})
+		e.symbol(at, map[string]any{"kind": "interface", "modifiers": visibility(s.Name.Name)})
+		e.ifaceMethods(t, id)
+	default:
+		e.symbol(at, map[string]any{"kind": "type", "modifiers": visibility(s.Name.Name)})
+	}
+	e.typeRefs(s.Type, id)
+	e.implements(s, id)
+}
+
+func (e *goEmitter) structFields(t *ast.StructType, id string) {
+	for _, fl := range t.Fields.List {
+		if len(fl.Names) == 0 { // embedding is the closest Go has to extends
+			e.embeds(fl, id)
+			continue
+		}
+		ft := goTypeStr(e.p.info, fl.Type)
+		for _, n := range fl.Names {
+			if n.Name != "_" {
+				e.symbol(irLine{ID: id + "#" + n.Name, Type: "field", Parent: id, Range: e.rng(n.Pos(), n.End())}, map[string]any{"type": ft, "modifiers": visibility(n.Name)})
 			}
 		}
-	default:
-		e.symbol(id, "class", "", file, from, to, map[string]any{"kind": kind, "modifiers": visibility(s.Name.Name)})
 	}
-	e.typeRefs(p, s.Type, id, file)
-	e.implements(p, s, id, file)
+}
+
+func (e *goEmitter) ifaceMethods(t *ast.InterfaceType, id string) {
+	for _, m := range t.Methods.List {
+		if len(m.Names) == 0 {
+			e.embeds(m, id)
+			continue
+		}
+		for _, n := range m.Names {
+			e.symbol(irLine{ID: id + "#" + n.Name, Type: "method", Parent: id, Range: e.rng(m.Pos(), m.End())}, map[string]any{"modifiers": append(visibility(n.Name), "abstract"), "params": []any{}})
+		}
+	}
+}
+
+// embeds records an embedded type of a struct or an interface as what it extends.
+func (e *goEmitter) embeds(fl *ast.Field, id string) {
+	if tv, ok := e.p.info.Types[fl.Type]; ok {
+		if n := namedOf(tv.Type); n != nil {
+			e.ref(irLine{From: id, To: e.l.objID(n.Obj()), Relation: "extends", Evidence: "declared"}, fl.Pos())
+		}
+	}
 }
 
 // implements links a concrete type to every interface it satisfies among the repository's and its direct imports'.
 // Go satisfaction is structural, so this is computed, not read: resolved, not declared.
-func (e *goEmitter) implements(p *goPkg, s *ast.TypeSpec, id, file string) {
-	tn, ok := p.info.Defs[s.Name].(*types.TypeName)
-	if !ok || types.IsInterface(tn.Type()) {
+func (e *goEmitter) implements(s *ast.TypeSpec, id string) {
+	named, ptr := goImplementer(e.p.info.Defs[s.Name])
+	if named == nil {
 		return
+	}
+	has := goMethodNames(types.NewMethodSet(ptr))
+	for _, it := range e.candidates() {
+		if it.tn.Type() != named && goHasMethods(has, it.iface) && (types.Implements(named, it.iface) || types.Implements(ptr, it.iface)) {
+			e.ref(irLine{From: id, To: it.id, Relation: "implements", Evidence: "resolved"}, s.Pos())
+			e.overrides(named, ptr, it.iface, s.Pos())
+		}
+	}
+}
+
+// goImplementer is the named type obj declares and its pointer, when it is concrete, not generic, and has methods.
+func goImplementer(obj types.Object) (*types.Named, *types.Pointer) {
+	tn, ok := obj.(*types.TypeName)
+	if !ok || types.IsInterface(tn.Type()) {
+		return nil, nil
 	}
 	named, ok := tn.Type().(*types.Named)
 	if !ok || named.TypeParams().Len() > 0 {
-		return
+		return nil, nil
 	}
 	ptr := types.NewPointer(named)
 	if types.NewMethodSet(ptr).Len() == 0 {
-		return
+		return nil, nil
 	}
-	scopes, ok := e.scopes[p]
-	if !ok { // the package itself, what it imports, and every package of the repository
-		scopes = []*types.Package{p.types}
-		seen := map[string]bool{p.path: true}
-		add := func(path string) {
-			if q, ok := e.l.pkgs[path]; ok && q.types != nil && !seen[path] {
-				seen[path] = true
-				scopes = append(scopes, q.types)
-			}
-		}
-		for _, im := range p.imports {
-			add(im)
-		}
-		for path, q := range e.l.pkgs {
-			if q.repo {
-				add(path)
-			}
-		}
-		sort.Slice(scopes[1:], func(i, j int) bool { return scopes[1+i].Path() < scopes[1+j].Path() })
-		if e.scopes == nil {
-			e.scopes = map[*goPkg][]*types.Package{}
-		}
-		e.scopes[p] = scopes
-	}
-	mset := types.NewMethodSet(ptr)
+	return named, ptr
+}
+
+func goMethodNames(mset *types.MethodSet) map[string]bool {
 	has := make(map[string]bool, mset.Len())
 	for i := 0; i < mset.Len(); i++ {
 		has[mset.At(i).Obj().Name()] = true
 	}
-	try := func(itn *types.TypeName, iface *types.Interface, iid string) {
-		if itn.Type() == tn.Type() {
-			return
-		}
-		for i := 0; i < iface.NumMethods(); i++ { // cheap rejection by method names before the real check
-			if !has[iface.Method(i).Name()] {
-				return
-			}
-		}
-		if !types.Implements(named, iface) && !types.Implements(ptr, iface) {
-			return
-		}
-		e.ref(id, iid, "", "implements", "resolved", file, s.Pos())
-		for i := 0; i < iface.NumMethods(); i++ {
-			m := iface.Method(i)
-			if obj, _, _ := types.LookupFieldOrMethod(ptr, true, tn.Pkg(), m.Name()); obj != nil {
-				if fn, ok := obj.(*types.Func); ok {
-					e.ref(e.l.objID(fn), e.l.objID(m), "", "overrides", "resolved", file, s.Pos())
-				}
-			}
+	return has
+}
+
+// goHasMethods is the cheap rejection by method names before the real check.
+func goHasMethods(has map[string]bool, iface *types.Interface) bool {
+	for i := 0; i < iface.NumMethods(); i++ {
+		if !has[iface.Method(i).Name()] {
+			return false
 		}
 	}
-	for _, sc := range scopes {
+	return true
+}
+
+// overrides links each method of iface to the method of named that implements it.
+func (e *goEmitter) overrides(named *types.Named, ptr *types.Pointer, iface *types.Interface, pos token.Pos) {
+	for i := 0; i < iface.NumMethods(); i++ {
+		m := iface.Method(i)
+		obj, _, _ := types.LookupFieldOrMethod(ptr, true, named.Obj().Pkg(), m.Name())
+		if fn, ok := obj.(*types.Func); ok {
+			e.ref(irLine{From: e.l.objID(fn), To: e.l.objID(m), Relation: "overrides", Evidence: "resolved"}, pos)
+		}
+	}
+}
+
+// candidates lists the interfaces a type of the current package could satisfy, in order: those of the package, the exported ones of what it
+// imports and of every package of the repository, and error.
+func (e *goEmitter) candidates() []goIface {
+	if list, ok := e.cands[e.p]; ok {
+		return list
+	}
+	var list []goIface
+	for _, sc := range goImplScopes(e.p, e.l.pkgs) {
 		for _, it := range e.interfacesOf(sc) {
-			if sc == p.types || it.tn.Exported() {
-				try(it.tn, it.iface, it.id)
+			if sc == e.p.types || it.tn.Exported() {
+				list = append(list, it)
 			}
 		}
 	}
 	if et, ok := types.Universe.Lookup("error").(*types.TypeName); ok {
-		try(et, et.Type().Underlying().(*types.Interface), "go:builtin.error")
+		list = append(list, goIface{et, et.Type().Underlying().(*types.Interface), "go:builtin.error"})
 	}
+	if e.cands == nil {
+		e.cands = map[*goPkg][]goIface{}
+	}
+	e.cands[e.p] = list
+	return list
+}
+
+// goImplScopes is the package itself, what it imports, and every package of the repository.
+func goImplScopes(p *goPkg, pkgs map[string]*goPkg) []*types.Package {
+	scopes := []*types.Package{p.types}
+	seen := map[string]bool{p.path: true}
+	add := func(path string) {
+		if q, ok := pkgs[path]; ok && q.types != nil && !seen[path] {
+			seen[path] = true
+			scopes = append(scopes, q.types)
+		}
+	}
+	for _, im := range p.imports {
+		add(im)
+	}
+	for path, q := range pkgs {
+		if q.repo {
+			add(path)
+		}
+	}
+	sort.Slice(scopes[1:], func(i, j int) bool { return scopes[1+i].Path() < scopes[1+j].Path() })
+	return scopes
 }
 
 // typeRefs records the named types a declaration mentions (parameter, result and field types).
-func (e *goEmitter) typeRefs(p *goPkg, x ast.Node, from, file string) {
+func (e *goEmitter) typeRefs(x ast.Node, from string) {
 	ast.Inspect(x, func(n ast.Node) bool {
 		if id, ok := n.(*ast.Ident); ok {
-			if tn, ok := p.info.Uses[id].(*types.TypeName); ok {
-				e.use(from, e.l.objID(tn), file, id.Pos())
+			if tn, ok := e.p.info.Uses[id].(*types.TypeName); ok {
+				e.use(from, e.l.objID(tn), id.Pos())
 			}
 		}
 		return true
 	})
 }
 
-func (e *goEmitter) use(from, to, file string, pos token.Pos) {
+func (e *goEmitter) use(from, to string, pos token.Pos) {
 	if to == "" || to == from || strings.HasPrefix(to, from+"#") || e.uses[from+"|"+to] {
 		return
 	}
 	e.uses[from+"|"+to] = true
-	e.ref(from, to, "", "uses", "resolved", file, pos)
+	e.ref(irLine{From: from, To: to, Relation: "uses", Evidence: "resolved"}, pos)
 }
 
-func (e *goEmitter) unresolved(from string, x ast.Node, reason, file string) {
+func (e *goEmitter) unresolved(from string, x ast.Node, reason string) {
 	start, end := e.l.fset.Position(x.Pos()), e.l.fset.Position(x.End())
 	text := ""
 	if src := e.l.src[start.Filename]; start.Offset < end.Offset && end.Offset <= len(src) {
@@ -828,7 +972,7 @@ func (e *goEmitter) unresolved(from string, x ast.Node, reason, file string) {
 	if len(text) > 120 {
 		text = text[:120]
 	}
-	e.out = append(e.out, irLine{Kind: "unresolved", From: from, Text: text, Reason: reason, File: file, Range: e.rng(x.Pos(), x.Pos())})
+	e.out = append(e.out, irLine{Kind: "unresolved", From: from, Text: text, Reason: reason, File: e.file, Range: e.rng(x.Pos(), x.Pos())})
 }
 
 var routerPackages = map[string]bool{"net/http": true, "github.com/gin-gonic/gin": true, "github.com/labstack/echo/v4": true, "github.com/go-chi/chi/v5": true,
@@ -838,142 +982,179 @@ var routeVerbs = map[string]string{"GET": "GET", "POST": "POST", "PUT": "PUT", "
 	"Handle": "ANY", "HandleFunc": "ANY", "Any": "ANY"}
 
 // refs walks a function body or an initializer: calls, references to declared things, and HTTP route registrations.
-func (e *goEmitter) refs(p *goPkg, body ast.Node, from, file string) {
+func (e *goEmitter) refs(body ast.Node, from string) {
 	callee := map[*ast.Ident]bool{}
-	inline := map[*ast.FuncLit]string{} // route handlers written in place, analyzed as symbols of their own
+	inline := map[*ast.FuncLit]bool{} // route handlers written in place, analyzed as symbols of their own
+	isInline := func(n ast.Node) bool { fl, ok := n.(*ast.FuncLit); return ok && inline[fl] }
 	ast.Inspect(body, func(n ast.Node) bool {
-		if fl, ok := n.(*ast.FuncLit); ok && inline[fl] != "" {
+		if isInline(n) {
 			return false
 		}
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		fun := ast.Unparen(call.Fun)
-		for {
-			if ix, ok := fun.(*ast.IndexExpr); ok {
-				fun = ix.X
-			} else if ix, ok := fun.(*ast.IndexListExpr); ok {
-				fun = ix.X
-			} else {
-				break
-			}
-		}
-		var id *ast.Ident
-		switch f := fun.(type) {
-		case *ast.Ident:
-			id = f
-		case *ast.SelectorExpr:
-			id = f.Sel
-		}
-		tv := p.info.Types[fun]
-		switch obj := p.info.Uses[id].(type) {
-		case *types.Func:
-			callee[id] = true
-			to := e.l.objID(obj)
-			if to == "" { // a method of an anonymous interface or a local function: nothing to name
-				return true
-			}
-			e.ref(from, to, "", "calls", "resolved", file, call.Pos())
-			if fl, id := e.route(p, call, obj, from, file); fl != nil {
-				inline[fl] = id
-			}
-		case *types.Builtin, *types.TypeName, *types.PkgName:
-			// built-in or a conversion: not a call into code
-		default:
+		if call, ok := n.(*ast.CallExpr); ok {
+			id, fl := e.call(call, from)
 			if id != nil {
 				callee[id] = true
 			}
-			if _, isLit := fun.(*ast.FuncLit); isLit {
-				return true
-			}
-			// A local variable holding a function (a closure defined a few lines up, a cancel func) stays inside this
-			// function: its body is already attributed here, so the call hides nothing from the graph.
-			if v, ok := p.info.Uses[id].(*types.Var); ok && v.Kind() == types.LocalVar {
-				return true
-			}
-			if tv.IsType() {
-				return true // conversion to an unnamed or generic type
-			}
-			if tv.Type == nil || tv.Type == types.Typ[types.Invalid] {
-				e.unresolved(from, call, "missing-module", file)
-			} else if _, ok := tv.Type.Underlying().(*types.Signature); ok {
-				e.unresolved(from, call, "dynamic-call", file) // a function value: the target is only known at run time
+			if fl != nil {
+				inline[fl] = true
 			}
 		}
 		return true
 	})
 	ast.Inspect(body, func(n ast.Node) bool {
-		if fl, ok := n.(*ast.FuncLit); ok && inline[fl] != "" {
+		if isInline(n) {
 			return false
 		}
-		id, ok := n.(*ast.Ident)
-		if !ok || callee[id] {
-			return true
-		}
-		switch obj := p.info.Uses[id].(type) {
-		case *types.TypeName, *types.Const, *types.Func:
-			e.use(from, e.l.objID(obj), file, id.Pos())
-		case *types.Var:
-			if obj.IsField() || (obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()) {
-				e.use(from, e.l.objID(obj), file, id.Pos())
-			}
+		if id, ok := n.(*ast.Ident); ok && !callee[id] {
+			e.identUse(id, from)
 		}
 		return true
 	})
 }
 
+// call records one call. It returns the identifier naming the callee, if the call counts as using it, and the
+// handler of a route the call registers in place.
+func (e *goEmitter) call(call *ast.CallExpr, from string) (*ast.Ident, *ast.FuncLit) {
+	fun, id := goCallee(call)
+	switch obj := e.p.info.Uses[id].(type) {
+	case *types.Func:
+		to := e.l.objID(obj)
+		if to == "" { // a method of an anonymous interface or a local function: nothing to name
+			return id, nil
+		}
+		e.ref(irLine{From: from, To: to, Relation: "calls", Evidence: "resolved"}, call.Pos())
+		return id, e.route(call, obj, from)
+	case *types.Builtin, *types.TypeName, *types.PkgName:
+		return nil, nil // built-in or a conversion: not a call into code
+	}
+	if reason := goUnresolvedCall(e.p.info, fun, id); reason != "" {
+		e.unresolved(from, call, reason)
+	}
+	return id, nil
+}
+
+// goCallee is the called expression without parentheses and type arguments, and the identifier that names it.
+func goCallee(call *ast.CallExpr) (ast.Expr, *ast.Ident) {
+	fun := ast.Unparen(call.Fun)
+	for {
+		if ix, ok := fun.(*ast.IndexExpr); ok {
+			fun = ix.X
+		} else if ix, ok := fun.(*ast.IndexListExpr); ok {
+			fun = ix.X
+		} else {
+			break
+		}
+	}
+	return fun, goNameIdent(fun)
+}
+
+// goNameIdent is the identifier of a name or of a qualified name, or nil.
+func goNameIdent(x ast.Expr) *ast.Ident {
+	switch x := x.(type) {
+	case *ast.Ident:
+		return x
+	case *ast.SelectorExpr:
+		return x.Sel
+	}
+	return nil
+}
+
+// goUnresolvedCall is why a call that is not to a declared function cannot be resolved, or "" when it hides nothing.
+func goUnresolvedCall(info *types.Info, fun ast.Expr, id *ast.Ident) string {
+	if _, isLit := fun.(*ast.FuncLit); isLit {
+		return ""
+	}
+	// A local variable holding a function (a closure defined a few lines up, a cancel func) stays inside this
+	// function: its body is already attributed here, so the call hides nothing from the graph.
+	if v, ok := info.Uses[id].(*types.Var); ok && v.Kind() == types.LocalVar {
+		return ""
+	}
+	tv := info.Types[fun]
+	if tv.IsType() {
+		return "" // conversion to an unnamed or generic type
+	}
+	if tv.Type == nil || tv.Type == types.Typ[types.Invalid] {
+		return "missing-module"
+	}
+	if _, ok := tv.Type.Underlying().(*types.Signature); ok {
+		return "dynamic-call" // a function value: the target is only known at run time
+	}
+	return ""
+}
+
+// identUse records a reference to a declared type, constant, function, field or package-level variable.
+func (e *goEmitter) identUse(id *ast.Ident, from string) {
+	switch obj := e.p.info.Uses[id].(type) {
+	case *types.TypeName, *types.Const, *types.Func:
+		e.use(from, e.l.objID(obj), id.Pos())
+	case *types.Var:
+		if obj.IsField() || (obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()) {
+			e.use(from, e.l.objID(obj), id.Pos())
+		}
+	}
+}
+
 // route recognizes mux.HandleFunc("GET /x", h), r.GET("/x", h) and the like on known router types.
 // A handler given as a function literal becomes a symbol of its own (returned so the caller analyzes its body under
 // that symbol), which gives every endpoint its own call graph.
-func (e *goEmitter) route(p *goPkg, call *ast.CallExpr, fn *types.Func, from, file string) (*ast.FuncLit, string) {
+func (e *goEmitter) route(call *ast.CallExpr, fn *types.Func, from string) *ast.FuncLit {
+	via := goRouteVia(e.p.info, call, fn)
+	if via == "" {
+		return nil
+	}
+	last := ast.Unparen(call.Args[len(call.Args)-1])
+	fl, ok := last.(*ast.FuncLit)
+	if !ok {
+		e.ref(irLine{From: from, To: e.handler(last, from), Via: via, Relation: "routes", Evidence: "declared"}, call.Pos())
+		return nil
+	}
+	sep := "#"
+	if strings.Contains(from, "#") {
+		sep = "~"
+	}
+	id := from + sep + strings.TrimRight(routeIDChars.ReplaceAllString(via, "_"), "_")
+	container := goID(e.p.path, strings.ReplaceAll(path.Base(e.file), ".", "_"))
+	e.symbol(irLine{ID: id, Type: "method", Parent: container, Range: e.rng(fl.Pos(), fl.End())}, map[string]any{"kind": "route", "modifiers": []string{}, "params": []any{},
+		"annotations": []map[string]any{{"name": "route", "args": map[string]any{}}}, "m": goBodyMetrics(fl.Body), "flow": (&goFlow{e: e}).list(fl.Body.List)})
+	e.ref(irLine{From: from, To: id, Via: via, Relation: "routes", Evidence: "declared"}, call.Pos())
+	e.refs(fl.Body, id)
+	return fl
+}
+
+// goRouteVia is the "VERB /path" a call registers when it is a route registration on a known router, or "".
+func goRouteVia(info *types.Info, call *ast.CallExpr, fn *types.Func) string {
 	verb, ok := routeVerbs[fn.Name()]
 	if !ok || fn.Pkg() == nil || !routerPackages[fn.Pkg().Path()] || len(call.Args) < 2 {
-		return nil, ""
+		return ""
 	}
-	tv, ok := p.info.Types[call.Args[0]]
+	tv, ok := info.Types[call.Args[0]]
 	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
-		return nil, ""
+		return ""
 	}
-	pattern := constant.StringVal(tv.Value)
-	if m, rest, found := strings.Cut(pattern, " "); found && routeVerbs[m] != "" && strings.HasPrefix(rest, "/") { // net/http "GET /path"
-		verb, pattern = m, rest
-	}
+	verb, pattern := goRouteVerb(verb, constant.StringVal(tv.Value))
 	if !strings.HasPrefix(pattern, "/") {
-		return nil, ""
+		return ""
 	}
-	handler := from
-	last := ast.Unparen(call.Args[len(call.Args)-1])
-	via := verb + " " + path.Clean(pattern)
-	if fl, ok := last.(*ast.FuncLit); ok {
-		sep := "#"
-		if strings.Contains(from, "#") {
-			sep = "~"
-		}
-		id := from + sep + strings.TrimRight(routeIDChars.ReplaceAllString(via, "_"), "_")
-		c := &goComplexity{cc: 1}
-		c.block(fl.Body, 0)
-		container := goID(p.path, strings.ReplaceAll(path.Base(file), ".", "_"))
-		e.symbol(id, "method", container, file, fl.Pos(), fl.End(), map[string]any{"kind": "route", "modifiers": []string{}, "params": []any{},
-			"annotations": []map[string]any{{"name": "route", "args": map[string]any{}}}, "m": map[string]int{"cc": c.cc, "nest": c.max, "stmts": c.stmts}, "flow": (&goFlow{e: e}).list(fl.Body.List)})
-		e.ref(from, id, via, "routes", "declared", file, call.Pos())
-		e.refs(p, fl.Body, id, file)
-		return fl, id
+	return verb + " " + path.Clean(pattern)
+}
+
+// goRouteVerb takes the method out of a net/http pattern like "GET /path".
+func goRouteVerb(verb, pattern string) (string, string) {
+	if m, rest, found := strings.Cut(pattern, " "); found && routeVerbs[m] != "" && strings.HasPrefix(rest, "/") {
+		return m, rest
 	}
-	var id *ast.Ident
-	switch h := last.(type) {
-	case *ast.Ident:
-		id = h
-	case *ast.SelectorExpr:
-		id = h.Sel
-	}
-	if f, ok := p.info.Uses[id].(*types.Func); ok && id != nil {
+	return verb, pattern
+}
+
+// handler is the function a route is registered with, or from when it is not a declared function.
+func (e *goEmitter) handler(h ast.Expr, from string) string {
+	id := goNameIdent(h)
+	if f, ok := e.p.info.Uses[id].(*types.Func); ok && id != nil {
 		if hid := e.l.objID(f); hid != "" {
-			handler = hid
+			return hid
 		}
 	}
-	e.ref(from, handler, via, "routes", "declared", file, call.Pos())
-	return nil, ""
+	return from
 }
 
 var routeIDChars = regexp.MustCompile(`[^A-Za-z0-9]+`)
@@ -986,77 +1167,81 @@ func (c *goComplexity) block(n ast.Node, depth int) {
 		return
 	}
 	c.max = max(c.max, depth)
-	ast.Inspect(n, func(x ast.Node) bool {
-		if x == n {
-			return true
-		}
-		switch s := x.(type) {
-		case *ast.IfStmt:
+	ast.Inspect(n, func(x ast.Node) bool { return x == n || c.node(x, depth) })
+}
+
+// node measures one node inside a block at depth; false when it measured the node's children itself.
+func (c *goComplexity) node(x ast.Node, depth int) bool {
+	switch s := x.(type) {
+	case *ast.IfStmt:
+		c.ifStmt(s, depth)
+	case *ast.ForStmt:
+		c.loop(s.Cond, s.Body, depth)
+	case *ast.RangeStmt:
+		c.loop(s.X, s.Body, depth)
+	case *ast.SwitchStmt:
+		c.expr(s.Tag)
+		c.cases(s.Body, depth)
+	case *ast.TypeSwitchStmt:
+		c.cases(s.Body, depth)
+	case *ast.SelectStmt:
+		c.cases(s.Body, depth)
+	case *ast.FuncLit:
+		c.block(s.Body, depth+1)
+	case *ast.BinaryExpr:
+		if s.Op == token.LAND || s.Op == token.LOR {
 			c.cc++
-			c.stmts++
-			c.expr(s.Init)
-			c.expr(s.Cond)
-			c.block(s.Body, depth+1)
-			if _, elseIf := s.Else.(*ast.IfStmt); elseIf {
-				c.block(&ast.BlockStmt{List: []ast.Stmt{s.Else}}, depth)
-			} else {
-				c.block(s.Else, depth+1)
-			}
-			return false
-		case *ast.ForStmt:
-			c.cc++
-			c.stmts++
-			c.expr(s.Cond)
-			c.block(s.Body, depth+1)
-			return false
-		case *ast.RangeStmt:
-			c.cc++
-			c.stmts++
-			c.expr(s.X)
-			c.block(s.Body, depth+1)
-			return false
-		case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-			c.stmts++
-			var body *ast.BlockStmt
-			switch sw := s.(type) {
-			case *ast.SwitchStmt:
-				c.expr(sw.Tag)
-				body = sw.Body
-			case *ast.TypeSwitchStmt:
-				body = sw.Body
-			case *ast.SelectStmt:
-				body = sw.Body
-			}
-			c.max = max(c.max, depth+1)
-			for _, cl := range body.List {
-				switch cl := cl.(type) {
-				case *ast.CaseClause:
-					if len(cl.List) > 0 {
-						c.cc++
-					}
-					c.block(&ast.BlockStmt{List: cl.Body}, depth+1)
-				case *ast.CommClause:
-					if cl.Comm != nil {
-						c.cc++
-					}
-					c.block(&ast.BlockStmt{List: cl.Body}, depth+1)
-				}
-			}
-			return false
-		case *ast.FuncLit:
-			c.block(s.Body, depth+1)
-			return false
-		case *ast.BinaryExpr:
-			if s.Op == token.LAND || s.Op == token.LOR {
-				c.cc++
-			}
-		case ast.Stmt:
-			if _, isBlock := s.(*ast.BlockStmt); !isBlock {
-				c.stmts++
-			}
 		}
 		return true
-	})
+	case ast.Stmt:
+		if _, isBlock := s.(*ast.BlockStmt); !isBlock {
+			c.stmts++
+		}
+		return true
+	default:
+		return true
+	}
+	return false
+}
+
+func (c *goComplexity) ifStmt(s *ast.IfStmt, depth int) {
+	c.cc++
+	c.stmts++
+	c.expr(s.Init)
+	c.expr(s.Cond)
+	c.block(s.Body, depth+1)
+	if _, elseIf := s.Else.(*ast.IfStmt); elseIf {
+		c.block(&ast.BlockStmt{List: []ast.Stmt{s.Else}}, depth)
+	} else {
+		c.block(s.Else, depth+1)
+	}
+}
+
+func (c *goComplexity) loop(cond ast.Expr, body *ast.BlockStmt, depth int) {
+	c.cc++
+	c.stmts++
+	c.expr(cond)
+	c.block(body, depth+1)
+}
+
+// cases measures the body of a switch, type switch or select.
+func (c *goComplexity) cases(body *ast.BlockStmt, depth int) {
+	c.stmts++
+	c.max = max(c.max, depth+1)
+	for _, cl := range body.List {
+		switch cl := cl.(type) {
+		case *ast.CaseClause:
+			if len(cl.List) > 0 {
+				c.cc++
+			}
+			c.block(&ast.BlockStmt{List: cl.Body}, depth+1)
+		case *ast.CommClause:
+			if cl.Comm != nil {
+				c.cc++
+			}
+			c.block(&ast.BlockStmt{List: cl.Body}, depth+1)
+		}
+	}
 }
 
 func (c *goComplexity) expr(n ast.Node) {
@@ -1128,95 +1313,109 @@ func (f *goFlow) put(n map[string]any, key string, v []map[string]any) {
 	}
 }
 
+// nested is a node of kind k whose body is stmts.
+func (f *goFlow) nested(k string, s ast.Node, t string, stmts []ast.Stmt) map[string]any {
+	n := f.node(k, s, t)
+	f.put(n, "b", f.list(stmts))
+	return n
+}
+
+// head is the text of a statement up to its body.
+func (f *goFlow) head(s ast.Node, body *ast.BlockStmt) string {
+	return strings.TrimSpace(f.text(s.Pos(), body.Lbrace))
+}
+
 func (f *goFlow) stmt(s ast.Stmt) map[string]any {
 	switch s := s.(type) {
 	case *ast.EmptyStmt:
 		return nil
 	case *ast.BlockStmt:
-		n := f.node("block", s, "")
-		f.put(n, "b", f.list(s.List))
-		return n
+		return f.nested("block", s, "", s.List)
 	case *ast.LabeledStmt:
-		n := f.node("block", s, s.Label.Name+":")
-		f.put(n, "b", f.list([]ast.Stmt{s.Stmt}))
-		return n
+		return f.nested("block", s, s.Label.Name+":", []ast.Stmt{s.Stmt})
 	case *ast.IfStmt:
-		t := f.text(s.Cond.Pos(), s.Cond.End())
-		if s.Init != nil {
-			t = f.text(s.Init.Pos(), s.Init.End()) + "; " + t
-		}
-		n := f.node("if", s, t)
-		f.put(n, "b", f.list(s.Body.List))
-		switch el := s.Else.(type) {
-		case *ast.IfStmt:
-			f.put(n, "e", f.list([]ast.Stmt{el}))
-		case *ast.BlockStmt:
-			f.put(n, "e", f.list(el.List))
-		}
-		return n
+		return f.ifStmt(s)
 	case *ast.ForStmt:
-		n := f.node("loop", s, strings.TrimSpace(f.text(s.Pos(), s.Body.Lbrace)))
-		f.put(n, "b", f.list(s.Body.List))
-		return n
+		return f.nested("loop", s, f.head(s, s.Body), s.Body.List)
 	case *ast.RangeStmt:
-		n := f.node("loop", s, strings.TrimSpace(f.text(s.Pos(), s.Body.Lbrace)))
-		f.put(n, "b", f.list(s.Body.List))
-		return n
-	case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-		var body *ast.BlockStmt
-		t := "select"
-		switch sw := s.(type) {
-		case *ast.SwitchStmt:
-			body, t = sw.Body, strings.TrimSpace(strings.TrimPrefix(f.text(sw.Pos(), sw.Body.Lbrace), "switch"))
-		case *ast.TypeSwitchStmt:
-			body, t = sw.Body, strings.TrimSpace(strings.TrimPrefix(f.text(sw.Pos(), sw.Body.Lbrace), "switch"))
-		case *ast.SelectStmt:
-			body = sw.Body
-		}
-		n := f.node("switch", s, t)
-		var cases []map[string]any
-		for _, cl := range body.List {
-			if f.n >= flowCap {
-				break
-			}
-			var label string
-			var stmts []ast.Stmt
-			switch cl := cl.(type) {
-			case *ast.CaseClause:
-				label, stmts = "default", cl.Body
-				if len(cl.List) > 0 {
-					label = "case " + f.text(cl.List[0].Pos(), cl.List[len(cl.List)-1].End())
-				}
-			case *ast.CommClause:
-				label, stmts = "default", cl.Body
-				if cl.Comm != nil {
-					label = "case " + f.text(cl.Comm.Pos(), cl.Comm.End())
-				}
-			}
-			c := f.node("", cl, label)
-			delete(c, "k")
-			f.put(c, "b", f.list(stmts))
-			cases = append(cases, c)
-		}
-		f.put(n, "c", cases)
-		return n
+		return f.nested("loop", s, f.head(s, s.Body), s.Body.List)
+	case *ast.SwitchStmt:
+		return f.switchStmt(s, strings.TrimSpace(strings.TrimPrefix(f.text(s.Pos(), s.Body.Lbrace), "switch")), s.Body)
+	case *ast.TypeSwitchStmt:
+		return f.switchStmt(s, strings.TrimSpace(strings.TrimPrefix(f.text(s.Pos(), s.Body.Lbrace), "switch")), s.Body)
+	case *ast.SelectStmt:
+		return f.switchStmt(s, "select", s.Body)
 	case *ast.ReturnStmt:
 		return f.node("return", s, f.text(s.Pos(), s.End()))
 	case *ast.BranchStmt:
-		switch s.Tok {
-		case token.BREAK:
-			return f.node("break", s, f.text(s.Pos(), s.End()))
-		case token.CONTINUE:
-			return f.node("continue", s, f.text(s.Pos(), s.End()))
+		if s.Tok == token.BREAK || s.Tok == token.CONTINUE { // "break", "continue"
+			return f.node(s.Tok.String(), s, f.text(s.Pos(), s.End()))
 		}
 	case *ast.ExprStmt:
-		if c, ok := s.X.(*ast.CallExpr); ok {
-			if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "panic" {
-				return f.node("throw", s, f.text(s.Pos(), s.End()))
-			}
+		if goIsPanic(s.X) {
+			return f.node("throw", s, f.text(s.Pos(), s.End()))
 		}
 	}
 	return f.node("s", s, f.text(s.Pos(), s.End()))
+}
+
+func goIsPanic(x ast.Expr) bool {
+	c, ok := x.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	id, ok := c.Fun.(*ast.Ident)
+	return ok && id.Name == "panic"
+}
+
+func (f *goFlow) ifStmt(s *ast.IfStmt) map[string]any {
+	t := f.text(s.Cond.Pos(), s.Cond.End())
+	if s.Init != nil {
+		t = f.text(s.Init.Pos(), s.Init.End()) + "; " + t
+	}
+	n := f.nested("if", s, t, s.Body.List)
+	switch el := s.Else.(type) {
+	case *ast.IfStmt:
+		f.put(n, "e", f.list([]ast.Stmt{el}))
+	case *ast.BlockStmt:
+		f.put(n, "e", f.list(el.List))
+	}
+	return n
+}
+
+// switchStmt is the node of a switch, type switch or select, with one child per case while the cap allows.
+func (f *goFlow) switchStmt(s ast.Stmt, t string, body *ast.BlockStmt) map[string]any {
+	n := f.node("switch", s, t)
+	var cases []map[string]any
+	for _, cl := range body.List {
+		if f.n >= flowCap {
+			break
+		}
+		cases = append(cases, f.caseClause(cl))
+	}
+	f.put(n, "c", cases)
+	return n
+}
+
+func (f *goFlow) caseClause(cl ast.Stmt) map[string]any {
+	var label string
+	var stmts []ast.Stmt
+	switch cl := cl.(type) {
+	case *ast.CaseClause:
+		label, stmts = "default", cl.Body
+		if len(cl.List) > 0 {
+			label = "case " + f.text(cl.List[0].Pos(), cl.List[len(cl.List)-1].End())
+		}
+	case *ast.CommClause:
+		label, stmts = "default", cl.Body
+		if cl.Comm != nil {
+			label = "case " + f.text(cl.Comm.Pos(), cl.Comm.End())
+		}
+	}
+	c := f.node("", cl, label)
+	delete(c, "k")
+	f.put(c, "b", f.list(stmts))
+	return c
 }
 
 // goLineCounts classifies lines the same way the Java adapter does; a line with code and a comment is code.
@@ -1224,44 +1423,8 @@ func goLineCounts(src []byte) (lines, code, comment, blank int) {
 	inBlock, inRaw := false, false
 	for _, line := range strings.Split(string(src), "\n") {
 		lines++
-		hasCode, hasComment := inRaw, inBlock
-		var str byte
-		for i := 0; i < len(line); i++ {
-			ch := line[i]
-			var nx byte
-			if i+1 < len(line) {
-				nx = line[i+1]
-			}
-			switch {
-			case inBlock:
-				if ch == '*' && nx == '/' {
-					inBlock = false
-					i++
-				}
-			case inRaw:
-				if ch == '`' {
-					inRaw = false
-				}
-			case str != 0:
-				if ch == '\\' {
-					i++
-				} else if ch == str {
-					str = 0
-				}
-			case ch == '/' && nx == '/':
-				hasComment = true
-				i = len(line)
-			case ch == '/' && nx == '*':
-				inBlock, hasComment = true, true
-				i++
-			case ch == '`':
-				inRaw, hasCode = true, true
-			case ch == '"' || ch == '\'':
-				str, hasCode = ch, true
-			case ch != ' ' && ch != '\t' && ch != '\r':
-				hasCode = true
-			}
-		}
+		var hasCode, hasComment bool
+		hasCode, hasComment, inBlock, inRaw = goLineScan(line, inBlock, inRaw)
 		switch {
 		case hasCode:
 			code++
@@ -1276,4 +1439,52 @@ func goLineCounts(src []byte) (lines, code, comment, blank int) {
 		blank--
 	}
 	return
+}
+
+// goLineScan reads one line that starts inside a block comment or a raw string or neither, and returns whether it
+// holds code and a comment, and what the next line starts inside.
+func goLineScan(line string, inBlock, inRaw bool) (hasCode, hasComment, blockAfter, rawAfter bool) {
+	hasCode, hasComment = inRaw, inBlock
+	for i := 0; i < len(line); {
+		switch rest := line[i:]; {
+		case inBlock:
+			i, inBlock = goLineSkip(line, i, "*/")
+		case inRaw:
+			i, inRaw = goLineSkip(line, i, "`")
+		case strings.HasPrefix(rest, "//"):
+			return hasCode, true, inBlock, inRaw
+		case strings.HasPrefix(rest, "/*"):
+			inBlock, hasComment, i = true, true, i+2
+		case rest[0] == '`':
+			inRaw, hasCode, i = true, true, i+1
+		case rest[0] == '"' || rest[0] == '\'':
+			hasCode, i = true, goLineSkipQuoted(line, i)
+		default:
+			hasCode = hasCode || strings.IndexByte(" \t\r", rest[0]) < 0
+			i++
+		}
+	}
+	return hasCode, hasComment, inBlock, inRaw
+}
+
+// goLineSkip moves past the next end marker from i; still is true when the line ends first.
+func goLineSkip(line string, i int, end string) (next int, still bool) {
+	j := strings.Index(line[i:], end)
+	if j < 0 {
+		return len(line), true
+	}
+	return i + j + len(end), false
+}
+
+// goLineSkipQuoted moves past the string or rune literal that starts at i, or to the end of the line.
+func goLineSkipQuoted(line string, i int) int {
+	q := line[i]
+	for j := i + 1; j < len(line); j++ {
+		if line[j] == '\\' {
+			j++
+		} else if line[j] == q {
+			return j + 1
+		}
+	}
+	return len(line)
 }

@@ -72,32 +72,27 @@ var otherLanguages = map[string]string{".kt": "kotlin", ".kts": "kotlin", ".rs":
 
 var buildFiles = map[string]bool{"build.gradle": true, "build.gradle.kts": true, "pom.xml": true, "go.mod": true, "package.json": true, "tsconfig.json": true, "pyproject.toml": true}
 
+// analyzedLanguages maps the extensions of the languages rintel has an adapter for.
+var analyzedLanguages = map[string]string{".java": "java", ".go": "go", ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript",
+	".cts": "typescript", ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript", ".vue": "vue", ".py": "python"}
+
 func langOf(name string) string {
 	if buildFiles[name] {
 		return "build"
 	}
-	switch ext := filepath.Ext(name); ext {
-	case ".java":
-		return "java"
-	case ".go":
-		return "go"
-	case ".ts", ".tsx", ".mts", ".cts":
-		if strings.HasSuffix(name, ".d.ts") || strings.HasSuffix(name, ".d.mts") || strings.HasSuffix(name, ".d.cts") {
-			return "" // declarations describe other code; they are read by the compiler, not reported
+	for _, suffix := range []string{
+		".d.ts", ".d.mts", ".d.cts", // declarations describe other code; they are read by the compiler, not reported
+		".min.js", // bundled output
+	} {
+		if strings.HasSuffix(name, suffix) {
+			return ""
 		}
-		return "typescript"
-	case ".js", ".jsx", ".mjs", ".cjs":
-		if strings.HasSuffix(name, ".min.js") {
-			return "" // bundled output
-		}
-		return "javascript"
-	case ".vue":
-		return "vue"
-	case ".py":
-		return "python"
-	default:
-		return otherLanguages[ext]
 	}
+	ext := filepath.Ext(name)
+	if lang := analyzedLanguages[ext]; lang != "" {
+		return lang
+	}
+	return otherLanguages[ext]
 }
 
 func isModuleRoot(dir string) bool {
@@ -123,24 +118,7 @@ func walk(root string, fn func(rel string, info fs.FileInfo) error) error {
 			return nil
 		}
 		if d.IsDir() {
-			name, parent := d.Name(), filepath.Dir(p)
-			switch {
-			case p == root:
-			case strings.HasPrefix(name, "."), name == "node_modules", name == "vendor", name == "testdata", name == "dist",
-				name == "venv", name == "__pycache__", name == "site-packages", name == "coverage":
-				return filepath.SkipDir // third-party copies, fixtures and build output are not this repository's code
-			case outputDirs[parent]: // inside build/ or target/: only generated sources (QueryDSL, MapStruct, ...) matter
-				if !strings.HasPrefix(name, "generated") {
-					return filepath.SkipDir
-				}
-			case (name == "build" || name == "target" || name == "out") && isModuleRoot(parent):
-				// a build output directory, not a Java package that happens to be called "build"
-				if name == "out" {
-					return filepath.SkipDir
-				}
-				outputDirs[p] = true
-			}
-			return nil
+			return walkEnterDir(root, p, d.Name(), outputDirs)
 		}
 		if !d.Type().IsRegular() || langOf(d.Name()) == "" {
 			return nil
@@ -152,6 +130,31 @@ func walk(root string, fn func(rel string, info fs.FileInfo) error) error {
 		rel, _ := filepath.Rel(root, p)
 		return fn(filepath.ToSlash(rel), info)
 	})
+}
+
+// Third-party copies, fixtures and build output are not this repository's code.
+var walkSkippedDirs = map[string]bool{"node_modules": true, "vendor": true, "testdata": true, "dist": true, "venv": true,
+	"__pycache__": true, "site-packages": true, "coverage": true}
+
+// walkEnterDir decides whether walk descends into directory p: nil to enter, filepath.SkipDir to skip.
+func walkEnterDir(root, p, name string, outputDirs map[string]bool) error {
+	parent := filepath.Dir(p)
+	switch {
+	case p == root:
+	case strings.HasPrefix(name, "."), walkSkippedDirs[name]:
+		return filepath.SkipDir
+	case outputDirs[parent]: // inside build/ or target/: only generated sources (QueryDSL, MapStruct, ...) matter
+		if !strings.HasPrefix(name, "generated") {
+			return filepath.SkipDir
+		}
+	case (name == "build" || name == "target" || name == "out") && isModuleRoot(parent):
+		// a build output directory, not a Java package that happens to be called "build"
+		if name == "out" {
+			return filepath.SkipDir
+		}
+		outputDirs[p] = true
+	}
+	return nil
 }
 
 var packageRe = regexp.MustCompile(`(?m)^\s*package\s+([\w.]+)\s*;`)
@@ -169,8 +172,8 @@ func discover(root string, known map[string]srcFile) (files []srcFile, unreadabl
 			return nil
 		}
 		f := srcFile{Path: rel, Lang: langOf(info.Name()), Mtime: info.ModTime().UnixNano(), Size: info.Size()}
-		if p, ok := known[rel]; ok && p.Hash != "" && p.Mtime == f.Mtime && p.Size == f.Size && f.Lang != "java" && f.Lang != "build" {
-			f.Hash = p.Hash // Java files are still read: their source root comes from the package line
+		if h := discoverUnchangedHash(known, f); h != "" {
+			f.Hash = h
 			files = append(files, f)
 			return nil
 		}
@@ -183,22 +186,43 @@ func discover(root string, known map[string]srcFile) (files []srcFile, unreadabl
 				unreadable = append(unreadable, rel)
 				return nil
 			}
-			f.Hash = hashOf(b)
-			dir := filepath.ToSlash(filepath.Dir(rel))
-			if f.Lang == "build" {
-				moduleDirs[dir] = true
-			} else if f.Lang == "java" {
-				// source root = file dir minus the package path; works for any layout without reading the build
-				f.Root = dir
-				if m := packageRe.FindSubmatch(b); m != nil {
-					f.Root = strings.TrimSuffix(strings.TrimSuffix(dir, strings.ReplaceAll(string(m[1]), ".", "/")), "/")
-				}
-				f.Root = filepath.Join(root, f.Root)
-			}
+			discoverHashed(root, &f, b, moduleDirs)
 		}
 		files = append(files, f)
 		return nil
 	})
+	discoverModules(files, moduleDirs)
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, unreadable, err
+}
+
+// discoverUnchangedHash is the previous scan's hash of f when f is unchanged since, or "".
+// Java files are still read: their source root comes from the package line.
+func discoverUnchangedHash(known map[string]srcFile, f srcFile) string {
+	if p, ok := known[f.Path]; ok && p.Mtime == f.Mtime && p.Size == f.Size && f.Lang != "java" && f.Lang != "build" {
+		return p.Hash
+	}
+	return ""
+}
+
+// discoverHashed fills in what reading the file tells: its hash, a module directory, a Java source root.
+func discoverHashed(root string, f *srcFile, b []byte, moduleDirs map[string]bool) {
+	f.Hash = hashOf(b)
+	dir := filepath.ToSlash(filepath.Dir(f.Path))
+	if f.Lang == "build" {
+		moduleDirs[dir] = true
+	} else if f.Lang == "java" {
+		// source root = file dir minus the package path; works for any layout without reading the build
+		f.Root = dir
+		if m := packageRe.FindSubmatch(b); m != nil {
+			f.Root = strings.TrimSuffix(strings.TrimSuffix(dir, strings.ReplaceAll(string(m[1]), ".", "/")), "/")
+		}
+		f.Root = filepath.Join(root, f.Root)
+	}
+}
+
+// discoverModules assigns each file the nearest enclosing directory that holds a build file.
+func discoverModules(files []srcFile, moduleDirs map[string]bool) {
 	for i := range files {
 		files[i].Module = "."
 		for d := filepath.ToSlash(filepath.Dir(files[i].Path)); ; d = filepath.ToSlash(filepath.Dir(d)) {
@@ -211,8 +235,6 @@ func discover(root string, known map[string]srcFile) (files []srcFile, unreadabl
 			}
 		}
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return files, unreadable, err
 }
 
 type irLine struct {
@@ -348,8 +370,88 @@ func hasSources(root string) bool {
 	}) == errStop
 }
 
+// scanRun is the state one scan round carries from phase to phase.
+type scanRun struct {
+	root     string
+	db       *sql.DB
+	start    time.Time
+	files    []srcFile
+	version  string
+	cp       []string
+	tools    map[string]bool
+	base     int64 // the snapshot edited in place, 0 for a full scan
+	sel      *selection
+	warnings []string
+	warned   bool
+}
+
+// selection is which files go to the adapter, and why.
+type selection struct {
+	db           *sql.DB
+	base         int64
+	files        []srcFile
+	cur          map[string]srcFile
+	emit         map[string]bool
+	holders      map[string]bool // files with unresolved references, revisited only if the change declares something new
+	changedFiles []string        // files whose content changed (not the ones pulled in as dependents)
+	structural   bool            // a file appeared or disappeared: declarations certainly changed
+	same         bool            // nothing added, removed or modified, in any language
+}
+
 func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, error) {
-	start := time.Now()
+	s := &scanRun{root: root, db: db, start: time.Now()}
+	known, err := loadKnown(db)
+	if err != nil {
+		return nil, err
+	}
+	files, unreadable, err := discover(root, known)
+	if err != nil {
+		return nil, err
+	}
+	s.files = files
+	s.version, s.cp, s.tools = scanVersion(root)
+	s.base = chooseBase(db, full, s.version)
+	if s.sel, err = selectFiles(db, s.base, files); err != nil {
+		return nil, err
+	}
+	if s.sel.same && s.base != 0 {
+		return s.refreshUnchanged(known)
+	}
+	ir, err := s.parse(unreadable)
+	if err != nil {
+		return nil, err
+	}
+	// javac named packages it could not find: look them up in the local Gradle/Maven caches and start over with a wider classpath
+	missing := missingPackages(ir)
+	if added, err := s.widenClasspath(round, missing); err != nil {
+		return nil, err
+	} else if added {
+		return scanRound(root, db, true, round+1)
+	}
+	return s.write(ir, missing)
+}
+
+func (s *scanRun) widenClasspath(round int, missing []string) (bool, error) {
+	if !autoClasspath || round >= 6 {
+		return false, nil
+	}
+	return extendClasspath(s.root, s.cp, missing)
+}
+
+// parse runs the adapters: one run per module and language family, then a second pass where it can matter.
+func (s *scanRun) parse(unreadable []string) ([]irLine, error) {
+	if n := len(unreadable); n > 0 {
+		s.warnings = append(s.warnings, fmt.Sprintf("%d file(s) could not be read and were left out (%s)", n, strings.Join(unreadable[:min(n, 3)], ", ")))
+	}
+	ir, err := s.analyze(s.sel.emit)
+	if err != nil {
+		return nil, err
+	}
+	return s.secondPass(ir)
+}
+
+// loadKnown reads what the last snapshot recorded about each file, so unchanged files need not be hashed again.
+func loadKnown(db *sql.DB) (map[string]srcFile, error) {
 	known := map[string]srcFile{}
 	if last := latestScan(db); last != 0 {
 		rows, err := db.Query("SELECT path, content_hash, mtime, size FROM files WHERE scan_id=?", last)
@@ -363,12 +465,11 @@ func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, erro
 		}
 		rows.Close()
 	}
-	files, unreadable, err := discover(root, known)
-	if err != nil {
-		return nil, err
-	}
-	version, cp, tools := scanVersion(root)
+	return known, nil
+}
 
+// chooseBase picks the snapshot to edit in place; a full scan, or a changed adapter version, starts from scratch.
+func chooseBase(db *sql.DB, full bool, version string) int64 {
 	base := latestScan(db)
 	if base != 0 && !full {
 		var prevVersion string
@@ -376,333 +477,441 @@ func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, erro
 		full = prevVersion != version
 	}
 	if full {
-		base = 0
+		return 0
 	}
+	return base
+}
 
-	// ---- which files go to the adapter ----
-	cur := map[string]srcFile{}
+// fileDiff is how the files found now differ from the base snapshot.
+type fileDiff struct {
+	touched []any           // changed, added or deleted source files
+	modules map[string]bool // modules needing a wider look
+	rebuild map[string]bool // modules whose build definition changed
+}
+
+// selectFiles decides which files go to the adapter: all of them for a full scan, else what changed since base.
+func selectFiles(db *sql.DB, base int64, files []srcFile) (*selection, error) {
+	s := &selection{db: db, base: base, files: files, cur: map[string]srcFile{}, emit: map[string]bool{}, holders: map[string]bool{}}
 	for _, f := range files {
-		cur[f.Path] = f
+		s.cur[f.Path] = f
 	}
-	emit := map[string]bool{}
-	holders := map[string]bool{} // files with unresolved references, revisited only if the change declares something new
-	var changedFiles []string    // files whose content changed (not the ones pulled in as dependents)
-	structural := false          // a file appeared or disappeared: declarations certainly changed
-	same := false
 	if base == 0 {
 		for _, f := range files {
 			if analyzed(f.Lang) {
-				emit[f.Path] = true
+				s.emit[f.Path] = true
 			}
 		}
-	} else {
-		prev := map[string]srcFile{}
-		rows, err := db.Query("SELECT path, content_hash, language, module FROM files WHERE scan_id=?", base)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var f srcFile
-			rows.Scan(&f.Path, &f.Hash, &f.Lang, &f.Module)
-			prev[f.Path] = f
-		}
-		rows.Close()
-		same = len(prev) == len(files) // nothing added, removed or modified, in any language
-		var touched []any              // changed, added or deleted source files
-		modules := map[string]bool{}   // modules needing a wider look
-		rebuild := map[string]bool{}   // modules whose build definition changed
-		for _, f := range files {
-			if p, ok := prev[f.Path]; ok && p.Hash == f.Hash {
-				continue
-			}
-			same = false
-			modules[f.Module] = true
-			if analyzed(f.Lang) {
-				emit[f.Path] = true
-				touched = append(touched, f.Path)
-				if _, existed := prev[f.Path]; existed {
-					changedFiles = append(changedFiles, f.Path)
-				} else {
-					structural = true
-				}
-			} else if f.Lang == "build" {
-				rebuild[f.Module] = true
-			}
-		}
-		for p, f := range prev {
-			if _, ok := cur[p]; ok {
-				continue
-			}
-			same = false
-			modules[f.Module] = true
-			if analyzed(f.Lang) {
-				touched = append(touched, p)
-				structural = true
-			} else if f.Lang == "build" {
-				rebuild[f.Module] = true
-			}
-		}
-		for _, f := range files {
-			if analyzed(f.Lang) && rebuild[f.Module] {
-				emit[f.Path] = true
-				structural = true
-			}
-		}
-		into := emit
-		add := func(q string, args ...any) error {
-			rows, err := db.Query(q, args...)
-			if err != nil {
-				return err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var p string
-				rows.Scan(&p)
-				if f, ok := cur[p]; ok && analyzed(f.Lang) {
-					into[p] = true
-				}
-			}
-			return rows.Err()
-		}
-		// files that referenced a symbol declared in a touched file
-		for i := 0; i < len(touched); i += 500 {
-			chunk := touched[i:min(i+500, len(touched))]
-			// the symbols of the touched files are listed once; targets are then found through the index on dst
-			// (joining on "dst or via" made this read every relation of the repository per symbol)
-			marks := make([]string, len(chunk)) // numbered, because the list appears twice in the statement
-			for j := range chunk {
-				marks[j] = fmt.Sprintf("?%d", j+2)
-			}
-			ids := `(SELECT id FROM symbols WHERE scan_id=?1 AND file IN (` + strings.Join(marks, ",") + `))`
-			q := `SELECT file FROM dependencies WHERE scan_id=?1 AND origin='adapter' AND dst IN ` + ids + `
-			      UNION SELECT file FROM dependencies WHERE scan_id=?1 AND origin='adapter' AND via<>'' AND via IN ` + ids
-			if err := add(q, append([]any{base}, chunk...)...); err != nil {
-				return nil, err
-			}
-		}
-		// files with unresolved refs in an affected module: a new symbol may now resolve them
-		into = holders
-		for m := range modules {
-			if err := add(`SELECT DISTINCT u.file FROM unresolved_refs u JOIN files f ON f.scan_id=u.scan_id AND f.path=u.file
-			               WHERE u.scan_id=? AND f.module=?`, base, m); err != nil {
-				return nil, err
-			}
-		}
+		return s, nil
 	}
-
-	if same && base != 0 {
-		// Nothing changed: the existing snapshot is still the answer. Only what git and the file system report is refreshed
-		// (a touched file would otherwise look stale forever).
-		tx, err := db.Begin()
-		if err != nil {
-			return nil, err
-		}
-		defer tx.Rollback()
-		for _, f := range files {
-			if k := known[f.Path]; k.Mtime != f.Mtime || k.Size != f.Size {
-				if _, err := tx.Exec("UPDATE files SET mtime=?, size=? WHERE scan_id=? AND path=?", f.Mtime, f.Size, base, f.Path); err != nil {
-					return nil, err
-				}
-			}
-		}
-		dirty := gitOut(root, "status", "--porcelain", "--", ".", ":!.ri") != ""
-		if _, err := tx.Exec("UPDATE scans SET commit_sha=?, branch=?, dirty=?, finished_at=? WHERE id=?",
-			gitOut(root, "rev-parse", "HEAD"), gitOut(root, "rev-parse", "--abbrev-ref", "HEAD"), dirty, time.Now().UTC().Format(time.RFC3339), base); err != nil {
-			return nil, err
-		}
-		var stats string
-		tx.QueryRow("SELECT COALESCE(stats_json,'{}') FROM scans WHERE id=?", base).Scan(&stats)
-		r := &ScanResult{}
-		json.Unmarshal([]byte(stats), r)
-		r.ScanID, r.Files, r.Parsed, r.Full, r.DurationMs = base, len(files), 0, false, time.Since(start).Milliseconds()
-		return r, tx.Commit()
-	}
-
-	// ---- parse + type resolution, one adapter run per module and language family ----
-	var warnings []string
-	if n := len(unreadable); n > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d file(s) could not be read and were left out (%s)", n, strings.Join(unreadable[:min(n, 3)], ", ")))
-	}
-	warned := false
-	analyze := func(emit map[string]bool) ([]irLine, error) {
-		rootSet := map[string]bool{}
-		moduleRoots := map[string]map[string]bool{}
-		type group struct{ all, emit []string }
-		groups := map[string]map[string]*group{} // family -> module -> files
-		present := map[string]int{}
-		for _, f := range files {
-			if !analyzed(f.Lang) {
-				continue
-			}
-			fam := family(f.Lang)
-			present[fam]++
-			if groups[fam] == nil {
-				groups[fam] = map[string]*group{}
-			}
-			g := groups[fam][f.Module]
-			if g == nil {
-				g = &group{}
-				groups[fam][f.Module] = g
-			}
-			g.all = append(g.all, f.Path)
-			if emit[f.Path] {
-				g.emit = append(g.emit, f.Path)
-			}
-			if f.Lang == "java" {
-				rootSet[f.Root] = true
-				if moduleRoots[f.Module] == nil {
-					moduleRoots[f.Module] = map[string]bool{}
-				}
-				moduleRoots[f.Module][f.Root] = true
-			}
-		}
-		for _, fam := range sortedKeys(present) {
-			if !tools[fam] && !warned {
-				warnings = append(warnings, fmt.Sprintf("%s (%d files)", toolchainHelp[fam], present[fam]))
-			}
-		}
-		warned = true
-		var ir []irLine
-		for _, fam := range sortedKeys(groups) {
-			if !tools[fam] {
-				continue
-			}
-			for _, m := range sortedKeys(groups[fam]) {
-				g := groups[fam][m]
-				if len(g.emit) == 0 {
-					continue
-				}
-				var lines []irLine
-				var err error
-				switch fam {
-				case "java":
-					// shortcut: every other module's sources are visible, the module's own first; read inter-module deps from the build when name clashes show up.
-					roots := sortedKeys(moduleRoots[m])
-					for _, r := range sortedKeys(rootSet) {
-						if !moduleRoots[m][r] {
-							roots = append(roots, r)
-						}
-					}
-					lines, err = runAdapter(root, roots, cp, g.emit)
-				case "go":
-					if !fileExists(filepath.Join(root, m, "go.mod")) {
-						warnings = append(warnings, fmt.Sprintf("Go files under %q were not analyzed: they are not inside a module (no go.mod)", m))
-						continue
-					}
-					lines, err = goAdapter(root, filepath.Join(root, m), g.emit)
-				case "ts":
-					lines, err = tsAdapter(root, filepath.Join(root, m), g.all, g.emit)
-				case "py":
-					lines, err = pyAdapter(root, g.all, g.emit)
-				}
-				if err != nil {
-					return nil, err
-				}
-				ir = append(ir, lines...)
-			}
-		}
-		for i := range ir {
-			ir[i].clean()
-		}
-		return ir, nil
-	}
-	ir, err := analyze(emit)
+	prev, err := s.baseFiles()
 	if err != nil {
 		return nil, err
 	}
-	// Second pass, only when it can matter: files with unresolved references are revisited if the change added or
-	// removed a declaration, because only a new name can resolve what was unresolved.
-	if base != 0 && len(holders) > 0 {
-		if !structural {
-			structural, err = declarationsChanged(db, base, changedFiles, ir)
-			if err != nil {
-				return nil, err
-			}
+	s.same = len(prev) == len(files)
+	d := fileDiff{modules: map[string]bool{}, rebuild: map[string]bool{}}
+	s.diffPresent(prev, &d)
+	s.diffRemoved(prev, &d)
+	for _, f := range files {
+		if analyzed(f.Lang) && d.rebuild[f.Module] {
+			s.emit[f.Path] = true
+			s.structural = true
 		}
-		extra := map[string]bool{}
-		for f := range holders {
-			if structural && !emit[f] {
-				extra[f] = true
-			}
+	}
+	if err := s.addReferrers(d.touched); err != nil {
+		return nil, err
+	}
+	return s, s.addHolders(d.modules)
+}
+
+// addHolders collects the files with unresolved refs in an affected module: a new symbol may now resolve them.
+func (s *selection) addHolders(modules map[string]bool) error {
+	for m := range modules {
+		if err := s.collect(s.holders, `SELECT DISTINCT u.file FROM unresolved_refs u JOIN files f ON f.scan_id=u.scan_id AND f.path=u.file
+		               WHERE u.scan_id=? AND f.module=?`, s.base, m); err != nil {
+			return err
 		}
-		if len(extra) > 0 {
-			more, err := analyze(extra)
-			if err != nil {
-				return nil, err
+	}
+	return nil
+}
+
+func (s *selection) baseFiles() (map[string]srcFile, error) {
+	prev := map[string]srcFile{}
+	rows, err := s.db.Query("SELECT path, content_hash, language, module FROM files WHERE scan_id=?", s.base)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var f srcFile
+		rows.Scan(&f.Path, &f.Hash, &f.Lang, &f.Module)
+		prev[f.Path] = f
+	}
+	rows.Close()
+	return prev, nil
+}
+
+// diffPresent records the files that are new or whose content changed.
+func (s *selection) diffPresent(prev map[string]srcFile, d *fileDiff) {
+	for _, f := range s.files {
+		if p, ok := prev[f.Path]; ok && p.Hash == f.Hash {
+			continue
+		}
+		s.same = false
+		d.modules[f.Module] = true
+		if analyzed(f.Lang) {
+			s.emit[f.Path] = true
+			d.touched = append(d.touched, f.Path)
+			if _, existed := prev[f.Path]; existed {
+				s.changedFiles = append(s.changedFiles, f.Path)
+			} else {
+				s.structural = true
 			}
-			ir = append(ir, more...)
-			for f := range extra {
-				emit[f] = true
+		} else if f.Lang == "build" {
+			d.rebuild[f.Module] = true
+		}
+	}
+}
+
+// diffRemoved records the files that are gone.
+func (s *selection) diffRemoved(prev map[string]srcFile, d *fileDiff) {
+	for p, f := range prev {
+		if _, ok := s.cur[p]; ok {
+			continue
+		}
+		s.same = false
+		d.modules[f.Module] = true
+		if analyzed(f.Lang) {
+			d.touched = append(d.touched, p)
+			s.structural = true
+		} else if f.Lang == "build" {
+			d.rebuild[f.Module] = true
+		}
+	}
+}
+
+// collect adds to into every analyzed, present file the query returns.
+func (s *selection) collect(into map[string]bool, q string, args ...any) error {
+	rows, err := s.db.Query(q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p string
+		rows.Scan(&p)
+		if f, ok := s.cur[p]; ok && analyzed(f.Lang) {
+			into[p] = true
+		}
+	}
+	return rows.Err()
+}
+
+// addReferrers re-reads the files that referenced a symbol declared in a touched file.
+func (s *selection) addReferrers(touched []any) error {
+	for i := 0; i < len(touched); i += 500 {
+		chunk := touched[i:min(i+500, len(touched))]
+		// the symbols of the touched files are listed once; targets are then found through the index on dst
+		// (joining on "dst or via" made this read every relation of the repository per symbol)
+		marks := make([]string, len(chunk)) // numbered, because the list appears twice in the statement
+		for j := range chunk {
+			marks[j] = fmt.Sprintf("?%d", j+2)
+		}
+		ids := `(SELECT id FROM symbols WHERE scan_id=?1 AND file IN (` + strings.Join(marks, ",") + `))`
+		q := `SELECT file FROM dependencies WHERE scan_id=?1 AND origin='adapter' AND dst IN ` + ids + `
+		      UNION SELECT file FROM dependencies WHERE scan_id=?1 AND origin='adapter' AND via<>'' AND via IN ` + ids
+		if err := s.collect(s.emit, q, append([]any{s.base}, chunk...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refreshUnchanged answers a scan in which nothing changed: the existing snapshot is still the answer. Only what git
+// and the file system report is refreshed (a touched file would otherwise look stale forever).
+func (s *scanRun) refreshUnchanged(known map[string]srcFile) (*ScanResult, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	for _, f := range s.files {
+		if k := known[f.Path]; k.Mtime != f.Mtime || k.Size != f.Size {
+			if _, err := tx.Exec("UPDATE files SET mtime=?, size=? WHERE scan_id=? AND path=?", f.Mtime, f.Size, s.base, f.Path); err != nil {
+				return nil, err
 			}
 		}
 	}
-	// javac named packages it could not find: look them up in the local Gradle/Maven caches and start over with a wider classpath
+	dirty := gitOut(s.root, "status", "--porcelain", "--", ".", ":!.ri") != ""
+	if _, err := tx.Exec("UPDATE scans SET commit_sha=?, branch=?, dirty=?, finished_at=? WHERE id=?",
+		gitOut(s.root, "rev-parse", "HEAD"), gitOut(s.root, "rev-parse", "--abbrev-ref", "HEAD"), dirty, time.Now().UTC().Format(time.RFC3339), s.base); err != nil {
+		return nil, err
+	}
+	var stats string
+	tx.QueryRow("SELECT COALESCE(stats_json,'{}') FROM scans WHERE id=?", s.base).Scan(&stats)
+	r := &ScanResult{}
+	json.Unmarshal([]byte(stats), r)
+	r.ScanID, r.Files, r.Parsed, r.Full, r.DurationMs = s.base, len(s.files), 0, false, time.Since(s.start).Milliseconds()
+	return r, tx.Commit()
+}
+
+type fileGroup struct{ all, emit []string }
+
+// adapterGroups are the analyzed files by language family and module, with the Java source roots.
+type adapterGroups struct {
+	groups      map[string]map[string]*fileGroup // family -> module -> files
+	present     map[string]int
+	rootSet     map[string]bool
+	moduleRoots map[string]map[string]bool
+}
+
+func groupFiles(files []srcFile, emit map[string]bool) *adapterGroups {
+	a := &adapterGroups{groups: map[string]map[string]*fileGroup{}, present: map[string]int{}, rootSet: map[string]bool{}, moduleRoots: map[string]map[string]bool{}}
+	for _, f := range files {
+		if !analyzed(f.Lang) {
+			continue
+		}
+		fam := family(f.Lang)
+		a.present[fam]++
+		if a.groups[fam] == nil {
+			a.groups[fam] = map[string]*fileGroup{}
+		}
+		g := a.groups[fam][f.Module]
+		if g == nil {
+			g = &fileGroup{}
+			a.groups[fam][f.Module] = g
+		}
+		g.all = append(g.all, f.Path)
+		if emit[f.Path] {
+			g.emit = append(g.emit, f.Path)
+		}
+		if f.Lang == "java" {
+			a.rootSet[f.Root] = true
+			if a.moduleRoots[f.Module] == nil {
+				a.moduleRoots[f.Module] = map[string]bool{}
+			}
+			a.moduleRoots[f.Module][f.Root] = true
+		}
+	}
+	return a
+}
+
+// javaRoots lists the source roots javac sees for module m.
+// shortcut: every other module's sources are visible, the module's own first; read inter-module deps from the build when name clashes show up.
+func (a *adapterGroups) javaRoots(m string) []string {
+	roots := sortedKeys(a.moduleRoots[m])
+	for _, r := range sortedKeys(a.rootSet) {
+		if !a.moduleRoots[m][r] {
+			roots = append(roots, r)
+		}
+	}
+	return roots
+}
+
+// analyze runs the adapters over the files in emit and returns what they report.
+func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
+	a := groupFiles(s.files, emit)
+	for _, fam := range sortedKeys(a.present) {
+		if !s.tools[fam] && !s.warned {
+			s.warnings = append(s.warnings, fmt.Sprintf("%s (%d files)", toolchainHelp[fam], a.present[fam]))
+		}
+	}
+	s.warned = true
+	var ir []irLine
+	for _, fam := range sortedKeys(a.groups) {
+		if !s.tools[fam] {
+			continue
+		}
+		for _, m := range sortedKeys(a.groups[fam]) {
+			g := a.groups[fam][m]
+			if len(g.emit) == 0 {
+				continue
+			}
+			lines, err := s.runAdapterFor(a, fam, m, g)
+			if err != nil {
+				return nil, err
+			}
+			ir = append(ir, lines...)
+		}
+	}
+	for i := range ir {
+		ir[i].clean()
+	}
+	return ir, nil
+}
+
+func (s *scanRun) runAdapterFor(a *adapterGroups, fam, m string, g *fileGroup) ([]irLine, error) {
+	switch fam {
+	case "java":
+		return runAdapter(s.root, a.javaRoots(m), s.cp, g.emit)
+	case "go":
+		if !fileExists(filepath.Join(s.root, m, "go.mod")) {
+			s.warnings = append(s.warnings, fmt.Sprintf("Go files under %q were not analyzed: they are not inside a module (no go.mod)", m))
+			return nil, nil
+		}
+		return goAdapter(s.root, filepath.Join(s.root, m), g.emit)
+	case "ts":
+		return tsAdapter(s.root, filepath.Join(s.root, m), g.all, g.emit)
+	case "py":
+		return pyAdapter(s.root, g.all, g.emit)
+	}
+	return nil, nil
+}
+
+// secondPass runs only when it can matter: files with unresolved references are revisited if the change added or
+// removed a declaration, because only a new name can resolve what was unresolved.
+func (s *scanRun) secondPass(ir []irLine) ([]irLine, error) {
+	sel := s.sel
+	if s.base == 0 || len(sel.holders) == 0 {
+		return ir, nil
+	}
+	if !sel.structural {
+		var err error
+		if sel.structural, err = declarationsChanged(s.db, s.base, sel.changedFiles, ir); err != nil {
+			return nil, err
+		}
+	}
+	extra := sel.revisit()
+	if len(extra) == 0 {
+		return ir, nil
+	}
+	more, err := s.analyze(extra)
+	if err != nil {
+		return nil, err
+	}
+	for f := range extra {
+		sel.emit[f] = true
+	}
+	return append(ir, more...), nil
+}
+
+// revisit lists the holders not read yet, if declarations changed.
+func (s *selection) revisit() map[string]bool {
+	extra := map[string]bool{}
+	for f := range s.holders {
+		if s.structural && !s.emit[f] {
+			extra[f] = true
+		}
+	}
+	return extra
+}
+
+func missingPackages(ir []irLine) []string {
 	var missing []string
 	for _, l := range ir {
 		if l.Kind == "missing" {
 			missing = append(missing, l.Text)
 		}
 	}
-	if autoClasspath && round < 6 {
-		if added, err := extendClasspath(root, cp, missing); err != nil {
-			return nil, err
-		} else if added {
-			return scanRound(root, db, true, round+1)
-		}
-	}
+	return missing
+}
 
-	// ---- write the snapshot in one transaction ----
-	tx, err := db.Begin()
+// txw writes a snapshot: it runs statements in a transaction until the first error, which it keeps.
+type txw struct {
+	tx  *sql.Tx
+	err error
+	id  int64 // the snapshot written
+}
+
+func (w *txw) exec(q string, args ...any) {
+	if w.err == nil {
+		_, w.err = w.tx.Exec(q, args...)
+	}
+}
+
+// write stores the snapshot in one transaction.
+func (s *scanRun) write(ir []irLine, missing []string) (*ScanResult, error) {
+	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	exec := func(q string, args ...any) {
-		if err == nil {
-			_, err = tx.Exec(q, args...)
+	w := &txw{tx: tx}
+	if err := w.open(s); err != nil {
+		return nil, err
+	}
+	w.files(s)
+	w.ir(s, ir)
+	if w.err != nil {
+		return nil, w.err
+	}
+	if err := enrich(tx, w.id); err != nil {
+		return nil, err
+	}
+	if err := w.external(); err != nil {
+		return nil, err
+	}
+	r := w.finish(s, missing)
+	if w.err != nil {
+		return nil, w.err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if s.base == 0 { // hand back the space of dropped snapshots once more than half of the file is unused
+		var pages, free int
+		s.db.QueryRow("PRAGMA page_count").Scan(&pages)
+		s.db.QueryRow("PRAGMA freelist_count").Scan(&free)
+		if free > pages/2 {
+			s.db.Exec("VACUUM")
 		}
 	}
-	dirty := gitOut(root, "status", "--porcelain", "--", ".", ":!.ri") != ""
-	// A full scan writes a new snapshot. An incremental scan edits the current one in place, inside this transaction:
-	// rows of unaffected files stay where they are instead of being copied to a new snapshot, which was most of the
-	// cost of a small change in a large repository. Readers see the old state until the commit.
-	id := base
-	commit, branch, started := gitOut(root, "rev-parse", "HEAD"), gitOut(root, "rev-parse", "--abbrev-ref", "HEAD"), start.UTC().Format(time.RFC3339)
-	if base == 0 {
-		res, err := tx.Exec(`INSERT INTO scans (commit_sha, branch, dirty, adapter_version, started_at) VALUES (?,?,?,?,?)`, commit, branch, dirty, version, started)
+	return r, nil
+}
+
+// open starts the snapshot row.
+// A full scan writes a new snapshot. An incremental scan edits the current one in place, inside this transaction:
+// rows of unaffected files stay where they are instead of being copied to a new snapshot, which was most of the
+// cost of a small change in a large repository. Readers see the old state until the commit.
+func (w *txw) open(s *scanRun) error {
+	dirty := gitOut(s.root, "status", "--porcelain", "--", ".", ":!.ri") != ""
+	id := s.base
+	commit, branch, started := gitOut(s.root, "rev-parse", "HEAD"), gitOut(s.root, "rev-parse", "--abbrev-ref", "HEAD"), s.start.UTC().Format(time.RFC3339)
+	if s.base == 0 {
+		res, err := w.tx.Exec(`INSERT INTO scans (commit_sha, branch, dirty, adapter_version, started_at) VALUES (?,?,?,?,?)`, commit, branch, dirty, s.version, started)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		id, _ = res.LastInsertId()
 	} else {
-		exec(`UPDATE scans SET commit_sha=?, branch=?, dirty=?, adapter_version=?, started_at=? WHERE id=?`, commit, branch, dirty, version, started, id)
-		exec("DELETE FROM modules WHERE scan_id=?", id)
+		w.exec(`UPDATE scans SET commit_sha=?, branch=?, dirty=?, adapter_version=?, started_at=? WHERE id=?`, commit, branch, dirty, s.version, started, id)
+		w.exec("DELETE FROM modules WHERE scan_id=?", id)
 	}
-	exec("CREATE TEMP TABLE IF NOT EXISTS keep (path TEXT PRIMARY KEY)")
-	exec("CREATE TEMP TABLE IF NOT EXISTS present (path TEXT PRIMARY KEY)")
-	exec("DELETE FROM keep")
-	exec("DELETE FROM present")
-	for _, f := range files {
+	w.id = id
+	return nil
+}
+
+// files records the files found now and, in an incremental scan, drops what is re-read, removed or derived.
+func (w *txw) files(s *scanRun) {
+	id := w.id
+	w.exec("CREATE TEMP TABLE IF NOT EXISTS keep (path TEXT PRIMARY KEY)")
+	w.exec("CREATE TEMP TABLE IF NOT EXISTS present (path TEXT PRIMARY KEY)")
+	w.exec("DELETE FROM keep")
+	w.exec("DELETE FROM present")
+	for _, f := range s.files {
 		// metrics of an unaffected file stay; everything else about the file is as found now
-		exec(`INSERT INTO files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT (scan_id, path) DO UPDATE
+		w.exec(`INSERT INTO files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT (scan_id, path) DO UPDATE
 		      SET content_hash=excluded.content_hash, language=excluded.language, module=excluded.module, mtime=excluded.mtime, size=excluded.size`,
 			id, f.Path, f.Hash, f.Lang, f.Module, f.Mtime, f.Size)
-		exec("INSERT OR IGNORE INTO modules VALUES (?,?,?,?)", id, f.Module, f.Module, "")
-		exec("INSERT INTO present VALUES (?)", f.Path)
-		if analyzed(f.Lang) && !emit[f.Path] {
-			exec("INSERT INTO keep VALUES (?)", f.Path)
+		w.exec("INSERT OR IGNORE INTO modules VALUES (?,?,?,?)", id, f.Module, f.Module, "")
+		w.exec("INSERT INTO present VALUES (?)", f.Path)
+		if analyzed(f.Lang) && !s.sel.emit[f.Path] {
+			w.exec("INSERT INTO keep VALUES (?)", f.Path)
 		}
 	}
-	if base != 0 { // drop what is re-read, removed or derived; the rest is already in place
-		exec("DELETE FROM files WHERE scan_id=? AND path NOT IN (SELECT path FROM present)", id)
-		exec("UPDATE files SET metrics=NULL WHERE scan_id=? AND path NOT IN (SELECT path FROM keep)", id)
-		exec("DELETE FROM symbols WHERE scan_id=? AND (file IS NULL OR file NOT IN (SELECT path FROM keep))", id)
-		exec(`UPDATE symbols SET module=(SELECT f.module FROM files f WHERE f.scan_id=?1 AND f.path=symbols.file)
+	if s.base != 0 { // drop what is re-read, removed or derived; the rest is already in place
+		w.exec("DELETE FROM files WHERE scan_id=? AND path NOT IN (SELECT path FROM present)", id)
+		w.exec("UPDATE files SET metrics=NULL WHERE scan_id=? AND path NOT IN (SELECT path FROM keep)", id)
+		w.exec("DELETE FROM symbols WHERE scan_id=? AND (file IS NULL OR file NOT IN (SELECT path FROM keep))", id)
+		w.exec(`UPDATE symbols SET module=(SELECT f.module FROM files f WHERE f.scan_id=?1 AND f.path=symbols.file)
 		      WHERE scan_id=?1 AND module IS NOT (SELECT f.module FROM files f WHERE f.scan_id=?1 AND f.path=symbols.file)`, id)
-		exec("DELETE FROM dependencies WHERE scan_id=? AND (origin<>'adapter' OR file IS NULL OR file NOT IN (SELECT path FROM keep))", id)
-		exec("DELETE FROM unresolved_refs WHERE scan_id=? AND (file IS NULL OR file NOT IN (SELECT path FROM keep))", id)
-		exec("DELETE FROM api_endpoints WHERE scan_id=?", id)
+		w.exec("DELETE FROM dependencies WHERE scan_id=? AND (origin<>'adapter' OR file IS NULL OR file NOT IN (SELECT path FROM keep))", id)
+		w.exec("DELETE FROM unresolved_refs WHERE scan_id=? AND (file IS NULL OR file NOT IN (SELECT path FROM keep))", id)
+		w.exec("DELETE FROM api_endpoints WHERE scan_id=?", id)
 	}
+}
+
+// ir stores what the adapters reported.
+func (w *txw) ir(s *scanRun, ir []irLine) {
+	id := w.id
 	for _, l := range ir {
 		line := 0
 		if len(l.Range) == 4 {
@@ -713,30 +922,28 @@ func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, erro
 		switch l.Kind {
 		case "symbol":
 			fqn := fqnOf(l.ID)
-			exec(`INSERT OR IGNORE INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)`, id, l.ID, l.Type, fqn[strings.LastIndex(fqn, ".")+1:], fqn,
-				l.Parent, cur[l.File].Module, l.File, l.Range[0], l.Range[1], l.Range[2], l.Range[3], string(l.Attrs))
+			w.exec(`INSERT OR IGNORE INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?)`, id, l.ID, l.Type, fqn[strings.LastIndex(fqn, ".")+1:], fqn,
+				l.Parent, s.sel.cur[l.File].Module, l.File, l.Range[0], l.Range[1], l.Range[2], l.Range[3], string(l.Attrs))
 		case "ref":
 			var rule any // NULL unless the adapter inferred the edge with a named rule
 			if l.Rule != "" {
 				rule = l.Rule
 			}
-			exec(`INSERT INTO dependencies VALUES (?,?,?,?,?,?,?,?,?,'adapter')`, id, l.From, l.To, l.Via, l.Relation, l.Evidence, rule, l.File, line)
+			w.exec(`INSERT INTO dependencies VALUES (?,?,?,?,?,?,?,?,?,'adapter')`, id, l.From, l.To, l.Via, l.Relation, l.Evidence, rule, l.File, line)
 		case "file":
-			exec(`UPDATE files SET metrics=json_object('lines',?,'code',?,'comment',?,'blank',?) WHERE scan_id=? AND path=?`, l.Lines, l.Code, l.Comment, l.Blank, id, l.File)
+			w.exec(`UPDATE files SET metrics=json_object('lines',?,'code',?,'comment',?,'blank',?) WHERE scan_id=? AND path=?`, l.Lines, l.Code, l.Comment, l.Blank, id, l.File)
 		case "unresolved":
-			exec(`INSERT INTO unresolved_refs VALUES (?,?,?,?,?,?)`, id, l.From, l.Text, l.Reason, l.File, line)
+			w.exec(`INSERT INTO unresolved_refs VALUES (?,?,?,?,?,?)`, id, l.From, l.Text, l.Reason, l.File, line)
 		}
 	}
+}
+
+// external declares anything referenced but not declared in the repository as an external symbol.
+func (w *txw) external() error {
+	id := w.id
+	rows, err := w.tx.Query(`SELECT DISTINCT dst FROM dependencies d WHERE scan_id=? AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.scan_id=d.scan_id AND s.id=d.dst)`, id)
 	if err != nil {
-		return nil, err
-	}
-	if err = enrich(tx, id); err != nil {
-		return nil, err
-	}
-	// anything referenced but not declared in the repository is an external symbol
-	rows, err := tx.Query(`SELECT DISTINCT dst FROM dependencies d WHERE scan_id=? AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.scan_id=d.scan_id AND s.id=d.dst)`, id)
-	if err != nil {
-		return nil, err
+		return err
 	}
 	var ext []string
 	for rows.Next() {
@@ -751,48 +958,47 @@ func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, erro
 			typ = "method"
 		}
 		// a member of a repository class that has no declaration (enum values(), ...) is implicit, not external
-		exec(`INSERT INTO symbols (scan_id, id, type, name, fqn, parent, external, attrs)
+		w.exec(`INSERT INTO symbols (scan_id, id, type, name, fqn, parent, external, attrs)
 		      SELECT ?1, ?2, ?3, ?4, ?5, o.id, o.id IS NULL, CASE WHEN o.id IS NULL THEN '{}' ELSE '{"synthetic":"implicit"}' END
 		      FROM (SELECT 1) LEFT JOIN symbols o ON o.scan_id=?1 AND o.external=0 AND o.id=?6`,
 			id, s, typ, fqn[strings.LastIndex(fqn, ".")+1:], fqn, strings.SplitN(s, "#", 2)[0])
 	}
-	if base != 0 {
+	return nil
+}
+
+// finish records the scan's result and, after a full scan, drops the older snapshots.
+func (w *txw) finish(s *scanRun, missing []string) *ScanResult {
+	id := w.id
+	if s.base != 0 {
 		// shortcut: an incremental scan sees only the files it re-read, so the previous list is carried along and a
 		// library that has since been installed stays listed until `scan --full`; recompute from imports if that confuses.
 		var prev string
 		var p ScanResult
-		tx.QueryRow("SELECT COALESCE(stats_json,'{}') FROM scans WHERE id=?", base).Scan(&prev)
+		w.tx.QueryRow("SELECT COALESCE(stats_json,'{}') FROM scans WHERE id=?", s.base).Scan(&prev)
 		json.Unmarshal([]byte(prev), &p)
 		missing = append(missing, p.MissingPackages...)
 	}
 	sort.Strings(missing)
 	missing = slices.Compact(missing)
-	r := &ScanResult{MissingPackages: missing, Warnings: warnings, Classpath: len(cp), ScanID: id, Files: len(files), Parsed: len(emit), Full: base == 0, DurationMs: time.Since(start).Milliseconds()}
+	r := &ScanResult{MissingPackages: missing, Warnings: s.warnings, Classpath: len(s.cp), ScanID: id, Files: len(s.files), Parsed: len(s.sel.emit), Full: s.base == 0, DurationMs: time.Since(s.start).Milliseconds()}
 	stats, _ := json.Marshal(r)
-	exec("UPDATE scans SET finished_at=?, stats_json=? WHERE id=?", time.Now().UTC().Format(time.RFC3339), string(stats), id)
+	w.exec("UPDATE scans SET finished_at=?, stats_json=? WHERE id=?", time.Now().UTC().Format(time.RFC3339), string(stats), id)
 	// Only the current snapshot is kept: nothing reads older ones, and each costs as much disk as the index itself.
 	// shortcut: no history, keep one snapshot per compared revision when a snapshot `diff` is built.
-	if base == 0 {
-		for _, t := range []string{"files", "modules", "symbols", "dependencies", "unresolved_refs", "api_endpoints"} {
-			exec("DELETE FROM "+t+" WHERE scan_id<?", id)
-		}
-		exec("DELETE FROM scans WHERE id<?", id)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	if base == 0 { // hand back the space of dropped snapshots once more than half of the file is unused
-		var pages, free int
-		db.QueryRow("PRAGMA page_count").Scan(&pages)
-		db.QueryRow("PRAGMA freelist_count").Scan(&free)
-		if free > pages/2 {
-			db.Exec("VACUUM")
+	if s.base == 0 {
+		for _, q := range []string{
+			"DELETE FROM files WHERE scan_id<?",
+			"DELETE FROM modules WHERE scan_id<?",
+			"DELETE FROM symbols WHERE scan_id<?",
+			"DELETE FROM dependencies WHERE scan_id<?",
+			"DELETE FROM unresolved_refs WHERE scan_id<?",
+			"DELETE FROM api_endpoints WHERE scan_id<?",
+			"DELETE FROM scans WHERE id<?",
+		} {
+			w.exec(q, id)
 		}
 	}
-	return r, nil
+	return r
 }
 
 func sortedKeys[V any](m map[string]V) []string {

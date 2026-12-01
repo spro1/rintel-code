@@ -123,10 +123,7 @@ func looksSecret(v string) bool {
 
 func secLang(path string) string {
 	if b := filepath.Base(path); strings.HasPrefix(b, ".env") { // .env, .env.production; the examples hold placeholders
-		if strings.HasSuffix(b, ".example") || strings.HasSuffix(b, ".sample") || strings.HasSuffix(b, ".template") {
-			return ""
-		}
-		return "conf"
+		return secEnvLang(b)
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".go":
@@ -146,6 +143,13 @@ func secLang(path string) string {
 	return ""
 }
 
+func secEnvLang(base string) string {
+	if strings.HasSuffix(base, ".example") || strings.HasSuffix(base, ".sample") || strings.HasSuffix(base, ".template") {
+		return ""
+	}
+	return "conf"
+}
+
 // securityFindings reads the given source files (paths relative to root) and returns one finding per rule and line.
 // Messages never quote the line: a report must not spread the secret it found.
 func securityFindings(root string, paths []string) []Finding {
@@ -159,69 +163,107 @@ func securityFindings(root string, paths []string) []Finding {
 		if !ok {
 			continue
 		}
-		lower := strings.ToLower(string(b))
-		type active struct {
-			rule string
-			p    *secPattern
-		}
-		var todo []active
-		for i := range securityRules {
-			for j := range securityRules[i].patterns {
-				p := &securityRules[i].patterns[j]
-				if p.langs != "" && !strings.Contains(p.langs, lang) {
-					continue
-				}
-				for _, k := range p.any {
-					if strings.Contains(lower, k) {
-						todo = append(todo, active{securityRules[i].id, p})
-						break
-					}
-				}
-			}
-		}
-		if len(todo) == 0 {
-			continue
-		}
-		lines := strings.Split(string(b), "\n")
-		inTemplate := false // inside a `...` string that began on an earlier line
-		for n, line := range lines {
-			if len(line) > 2000 { // minified or embedded data
-				continue
-			}
-			// A statement in a multi-line `...` string is read as one piece, so a value joined in on a later line counts.
-			whole := line
-			if odd := strings.Count(line, "`")%2 == 1; odd && !inTemplate && lang != "py" && lang != "conf" {
-				for k := n + 1; k < len(lines) && k < n+40 && len(whole) < 4000; k++ {
-					whole += " " + lines[k]
-					if strings.Contains(lines[k], "`") {
-						break
-					}
-				}
-				inTemplate = true
-			} else if odd {
-				inTemplate = false
-			}
-			t := strings.TrimSpace(line)
-			comment := strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || ((lang == "py" || lang == "conf") && strings.HasPrefix(t, "#"))
-			seen := ""
-			for _, a := range todo {
-				if a.rule == seen || (comment && !a.p.comments) {
-					continue
-				}
-				text := line
-				if a.rule == "sql-concatenation" {
-					text = whole
-				}
-				m := a.p.re.FindStringSubmatch(text)
-				if m == nil || (a.p.not != nil && a.p.not.MatchString(line)) || (a.p.ok != nil && !a.p.ok(m)) {
-					continue
-				}
-				seen = a.rule
-				out = append(out, Finding{Rule: a.rule, File: path, Line: n + 1, Message: a.p.msg})
-			}
+		if todo := secActiveRules(strings.ToLower(string(b)), lang); len(todo) > 0 {
+			out = append(out, secFileFindings(path, lang, string(b), todo)...)
 		}
 	}
 	return out
+}
+
+// secActiveRules keeps of each rule the patterns for lang whose cheap filter matches the lower-cased file text.
+func secActiveRules(lower, lang string) []secRule {
+	var todo []secRule
+	for _, r := range securityRules {
+		var ps []secPattern
+		for _, p := range r.patterns {
+			if (p.langs == "" || strings.Contains(p.langs, lang)) && secAnyIn(lower, p.any) {
+				ps = append(ps, p)
+			}
+		}
+		if len(ps) > 0 {
+			todo = append(todo, secRule{r.id, r.cwe, ps})
+		}
+	}
+	return todo
+}
+
+func secAnyIn(lower string, any []string) bool {
+	for _, k := range any {
+		if strings.Contains(lower, k) {
+			return true
+		}
+	}
+	return false
+}
+
+// secFileFindings runs the active rules over each line of one file.
+func secFileFindings(path, lang, text string, todo []secRule) []Finding {
+	var out []Finding
+	lines := strings.Split(text, "\n")
+	inTemplate := false // inside a `...` string that began on an earlier line
+	for n, line := range lines {
+		if len(line) > 2000 { // minified or embedded data
+			continue
+		}
+		var whole string
+		whole, inTemplate = secJoinTemplate(lines, n, inTemplate, lang)
+		for _, f := range secLineFindings(todo, line, whole, secComment(line, lang)) {
+			f.File, f.Line = path, n+1
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// secLineFindings reports each rule at most once for one line; whole is the line joined with the rest of its `...` string.
+func secLineFindings(todo []secRule, line, whole string, comment bool) []Finding {
+	var out []Finding
+	text := line
+	for _, r := range todo {
+		if r.id == "sql-concatenation" {
+			text = whole
+		}
+		for _, p := range r.patterns {
+			if (!comment || p.comments) && p.matches(text, line) {
+				out = append(out, Finding{Rule: r.id, Message: p.msg})
+				break
+			}
+		}
+		text = line
+	}
+	return out
+}
+
+// matches runs the pattern over text; the not exception is checked against the line alone.
+func (p *secPattern) matches(text, line string) bool {
+	m := p.re.FindStringSubmatch(text)
+	return m != nil && (p.not == nil || !p.not.MatchString(line)) && (p.ok == nil || p.ok(m))
+}
+
+// secJoinTemplate returns line n, joined with the lines after it when it opens a multi-line `...` string, and whether
+// a `...` string is open after it. A statement in such a string is read as one piece, so a value joined in on a later
+// line counts.
+func secJoinTemplate(lines []string, n int, inTemplate bool, lang string) (string, bool) {
+	line, whole := lines[n], lines[n]
+	odd := strings.Count(line, "`")%2 == 1
+	if !odd {
+		return whole, inTemplate
+	}
+	if inTemplate || lang == "py" || lang == "conf" {
+		return whole, false
+	}
+	for k := n + 1; k < len(lines) && k < n+40 && len(whole) < 4000; k++ {
+		whole += " " + lines[k]
+		if strings.Contains(lines[k], "`") {
+			break
+		}
+	}
+	return whole, true
+}
+
+func secComment(line, lang string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "//") || strings.HasPrefix(t, "/*") || strings.HasPrefix(t, "*") || ((lang == "py" || lang == "conf") && strings.HasPrefix(t, "#"))
 }
 
 // ruleFix says how to fix what a rule reports, in English and Korean. It is what a developer or an AI agent acts on.

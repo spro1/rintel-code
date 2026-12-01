@@ -18,6 +18,15 @@ may change behavior.
 - `rintel impact` shows, for each changed method, the fewest test cases that run every branch (`min_tests`).
 - The report has an icon and a reworked look.
 
+### Fixed
+
+- Java: a class with two Lombok logger annotations got its `log` field from a different one on each run.
+
+### Internal
+
+- The analyzer's own largest functions and classes are split up, with output unchanged; its technical debt ratio
+  went from 5.6% to 0.4%.
+
 ## 0.1.0 (2026-11-27)
 
 First public version.

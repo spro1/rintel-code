@@ -347,6 +347,12 @@ func TestMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// @Slf4j declares the log field the method body calls
+	var logs int
+	db.QueryRow(`SELECT COUNT(*) FROM symbols WHERE id = 'java:com.acme.order.OrderServiceImpl#log'`).Scan(&logs)
+	if logs != 1 {
+		t.Error("@Slf4j did not produce the log field")
+	}
 	if f := flowOf(t, db, "OrderServiceImpl#place(User)"); !strings.HasSuffix(f, `{"k":"return","l":19,"t":"return order.getTotal().amount() \u003e 0 ? order : null"}]`) {
 		t.Errorf("place flow: %s", f)
 	}
@@ -1322,5 +1328,17 @@ func TestTechnicalDebt(t *testing.T) {
 	god.TCC = 0.34
 	if isGodClass(god) {
 		t.Error("cohesive class taken for a god class")
+	}
+}
+
+// secLineFindings reports one finding per rule and line by stopping at a rule's first matching pattern: that holds only
+// while every rule id appears once in securityRules.
+func TestSecurityRuleIDsUnique(t *testing.T) {
+	seen := map[string]bool{}
+	for _, r := range securityRules {
+		if seen[r.id] {
+			t.Errorf("rule %s is listed twice in securityRules", r.id)
+		}
+		seen[r.id] = true
 	}
 }

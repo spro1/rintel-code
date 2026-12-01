@@ -147,50 +147,138 @@ func usageErr(msg string) {
 	os.Exit(2)
 }
 
+// opt holds the parsed command line: the global flags, the command and its arguments.
+var opt struct {
+	fs                                                             *flag.FlagSet
+	root, format, lang, prefix, out, base, failOn, since, category string
+	full, noScan, open, tests, source, vulns                       bool
+	depth, top                                                     int
+	cmd, scope                                                     string
+	pos                                                            []string
+}
+
 func main() {
 	detectLang()
-	fs := flag.NewFlagSet("rintel", flag.ContinueOnError)
+	if !parseFlags() {
+		return
+	}
+	checkOptions()
+	pickCommand()
+	fixDepth()
+	switch opt.cmd {
+	case "help":
+		fmt.Println(usage())
+		return
+	case "doctor":
+		doctor()
+		return
+	case "version":
+		fmt.Println("rintel", version)
+		return
+	}
+	q := openRepo()
+	defer q.db.Close()
+	runCommand(q)
+}
+
+// runCommand runs a command that needs the index; it returns normally so main's deferred close still runs.
+func runCommand(q *Q) {
+	switch opt.cmd {
+	case "mcp":
+		if err := serveMCP(q); err != nil {
+			die(3, err)
+		}
+		return
+	case "scan":
+		runScan(q)
+		return
+	}
+	// queries just work: no separate scan step, and never an answer from a stale index unless asked for
+	if !opt.noScan {
+		if si, err := q.scanInfo(); errors.Is(err, errNoScan) || (err == nil && si.Stale) {
+			doScan(q, false)
+		}
+	}
+	dispatch(q)
+}
+
+func dispatch(q *Q) {
+	switch opt.cmd {
+	case "report":
+		runReport(q)
+	case "metrics":
+		runMetrics(q)
+	case "deps":
+		runDeps(q)
+	case "check":
+		runCheck(q)
+	case "impact":
+		runImpact(q)
+	default:
+		runQuery(q)
+	}
+}
+
+// parseFlags reads os.Args; it returns false when --help was asked for and the usage is already printed.
+func parseFlags() bool {
+	opt.fs = flag.NewFlagSet("rintel", flag.ContinueOnError)
+	fs := opt.fs
 	fs.SetOutput(io.Discard)
-	root := fs.String("C", ".", "")
-	format := fs.String("format", "text", "")
-	lang := fs.String("lang", "", "")
-	full := fs.Bool("full", false, "")
-	noScan := fs.Bool("no-scan", false, "")
-	depth := fs.Int("depth", 1, "")
-	prefix := fs.String("prefix", "", "")
-	out := fs.String("out", "", "")
-	open := fs.Bool("open", false, "")
-	top := fs.Int("top", 30, "")
-	tests := fs.Bool("tests", false, "")
-	source := fs.Bool("source", false, "")
-	base := fs.String("base", "HEAD", "")
-	failOn := fs.String("fail-on", "warning", "")
-	since := fs.String("changed-since", "", "")
-	vulns := fs.Bool("vulns", false, "")
-	category := fs.String("category", "", "")
-	var pos []string // flags may come anywhere: before the command, or before or after its argument
+	fs.StringVar(&opt.root, "C", ".", "")
+	fs.StringVar(&opt.format, "format", "text", "")
+	fs.StringVar(&opt.lang, "lang", "", "")
+	fs.BoolVar(&opt.full, "full", false, "")
+	fs.BoolVar(&opt.noScan, "no-scan", false, "")
+	fs.IntVar(&opt.depth, "depth", 1, "")
+	fs.StringVar(&opt.prefix, "prefix", "", "")
+	fs.StringVar(&opt.out, "out", "", "")
+	fs.BoolVar(&opt.open, "open", false, "")
+	fs.IntVar(&opt.top, "top", 30, "")
+	fs.BoolVar(&opt.tests, "tests", false, "")
+	fs.BoolVar(&opt.source, "source", false, "")
+	fs.StringVar(&opt.base, "base", "HEAD", "")
+	fs.StringVar(&opt.failOn, "fail-on", "warning", "")
+	fs.StringVar(&opt.since, "changed-since", "", "")
+	fs.BoolVar(&opt.vulns, "vulns", false, "")
+	fs.StringVar(&opt.category, "category", "", "")
+	// flags may come anywhere: before the command, or before or after its argument
 	for args := os.Args[1:]; len(args) > 0; {
 		if err := fs.Parse(args); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
 				fmt.Println(usage())
-				return
+				return false
 			}
 			usageErr(err.Error())
 		}
 		if args = fs.Args(); len(args) > 0 {
-			pos, args = append(pos, args[0]), args[1:]
+			opt.pos, args = append(opt.pos, args[0]), args[1:]
 		}
 	}
-	switch *lang {
+	return true
+}
+
+// flagGiven reports whether the flag was set on the command line.
+func flagGiven(name string) (given bool) {
+	opt.fs.Visit(func(f *flag.Flag) { given = given || f.Name == name })
+	return
+}
+
+func checkOptions() {
+	switch opt.lang {
 	case "":
 	case "en", "ko":
-		korean = *lang == "ko"
+		korean = opt.lang == "ko"
 	default:
-		usageErr(fmt.Sprintf(tr("unsupported language %q (use en or ko)", "지원하지 않는 언어 %q (en 또는 ko)"), *lang))
+		usageErr(fmt.Sprintf(tr("unsupported language %q (use en or ko)", "지원하지 않는 언어 %q (en 또는 ko)"), opt.lang))
 	}
-	if *failOn != "warning" && *failOn != "note" && *failOn != "never" {
-		usageErr(fmt.Sprintf(tr("unsupported --fail-on %q (use warning, note or never)", "지원하지 않는 --fail-on %q (warning, note, never)"), *failOn))
+	if opt.failOn != "warning" && opt.failOn != "note" && opt.failOn != "never" {
+		usageErr(fmt.Sprintf(tr("unsupported --fail-on %q (use warning, note or never)", "지원하지 않는 --fail-on %q (warning, note, never)"), opt.failOn))
 	}
+}
+
+// pickCommand splits the command from its arguments and rejects what the command cannot take.
+func pickCommand() {
+	pos := opt.pos
 	if len(pos) > 0 && pos[0] == "query" { // long form kept for scripts: rintel query callers X
 		pos = pos[1:]
 	}
@@ -198,313 +286,363 @@ func main() {
 		fmt.Fprintln(os.Stderr, usage())
 		os.Exit(2)
 	}
-	cmd, pos := pos[0], pos[1:]
-	if cmd == "symbol" {
-		cmd = "find"
+	opt.cmd, opt.pos = pos[0], pos[1:]
+	if opt.cmd == "symbol" {
+		opt.cmd = "find"
 	}
 	wantArgs := map[string]int{"help": 0, "doctor": 0, "scan": 0, "mcp": 0, "stats": 0, "api": 0, "report": 0, "metrics": 0, "version": 0, "deps": 0, "check": 0, "impact": 0, "find": 1, "callers": 1, "callees": 1, "refs": 1}
-	n, known := wantArgs[cmd]
-	scope := "class"
-	if cmd == "metrics" && len(pos) == 1 { // the one command with an optional argument
-		scope, pos = pos[0], nil
-		if scope != "class" && scope != "method" && scope != "package" && scope != "file" {
-			usageErr(fmt.Sprintf(tr("unknown metrics scope %q (use class, method, package or file)", "알 수 없는 지표 범위 %q (class, method, package, file)"), scope))
+	n, known := wantArgs[opt.cmd]
+	metricsScope()
+	checkFormat()
+	checkArgs(n, known)
+}
+
+func metricsScope() {
+	opt.scope = "class"
+	if opt.cmd == "metrics" && len(opt.pos) == 1 { // the one command with an optional argument
+		opt.scope, opt.pos = opt.pos[0], nil
+		if opt.scope != "class" && opt.scope != "method" && opt.scope != "package" && opt.scope != "file" {
+			usageErr(fmt.Sprintf(tr("unknown metrics scope %q (use class, method, package or file)", "알 수 없는 지표 범위 %q (class, method, package, file)"), opt.scope))
 		}
 	}
-	formats := map[string]string{"metrics": "text json csv", "deps": "text json dot mermaid", "check": "text json sarif", "impact": "text json md"}[cmd]
+}
+
+func checkFormat() {
+	formats := map[string]string{"metrics": "text json csv", "deps": "text json dot mermaid", "check": "text json sarif", "impact": "text json md"}[opt.cmd]
 	if formats == "" {
 		formats = "text json"
 	}
-	if !strings.Contains(" "+formats+" ", " "+*format+" ") {
-		usageErr(fmt.Sprintf(tr("`rintel %s` does not support --format %s (use %s)", "`rintel %s`는 --format %s를 지원하지 않습니다 (%s 중에서)"), cmd, *format, strings.ReplaceAll(formats, " ", ", ")))
+	if !strings.Contains(" "+formats+" ", " "+opt.format+" ") {
+		usageErr(fmt.Sprintf(tr("`rintel %s` does not support --format %s (use %s)", "`rintel %s`는 --format %s를 지원하지 않습니다 (%s 중에서)"), opt.cmd, opt.format, strings.ReplaceAll(formats, " ", ", ")))
 	}
+}
+
+func checkArgs(n int, known bool) {
+	pos := opt.pos
 	switch {
 	case !known:
-		usageErr(fmt.Sprintf(tr("unknown command %q", "알 수 없는 명령 %q"), cmd))
+		usageErr(fmt.Sprintf(tr("unknown command %q", "알 수 없는 명령 %q"), opt.cmd))
 	case len(pos) < n:
-		usageErr(fmt.Sprintf(tr("`rintel %s` needs a name, e.g. `rintel %[1]s UserService.createUser`", "`rintel %s`에는 이름이 필요합니다. 예: `rintel %[1]s UserService.createUser`"), cmd))
+		usageErr(fmt.Sprintf(tr("`rintel %s` needs a name, e.g. `rintel %[1]s UserService.createUser`", "`rintel %s`에는 이름이 필요합니다. 예: `rintel %[1]s UserService.createUser`"), opt.cmd))
 	case len(pos) > n:
 		usageErr(fmt.Sprintf(tr("unexpected argument %q (quote names that contain spaces or parentheses)", "예상하지 못한 인자 %q (공백이나 괄호가 있는 이름은 따옴표로 감싸세요)"), pos[n]))
 	case n == 1 && strings.TrimSpace(pos[0]) == "":
 		usageErr(tr("the name is empty", "이름이 비어 있습니다"))
 	}
-	if cmd == "impact" { // a change is worth following further than a single symbol's callers
-		given := false
-		fs.Visit(func(f *flag.Flag) { given = given || f.Name == "depth" })
-		if !given {
-			*depth = 3
+}
+
+func fixDepth() {
+	if opt.cmd == "impact" { // a change is worth following further than a single symbol's callers
+		if !flagGiven("depth") {
+			opt.depth = 3
 		}
-		*depth = min(max(*depth, 1), 6)
-	} else if *depth < 1 || *depth > 3 {
-		fmt.Fprintf(os.Stderr, tr("note: --depth is limited to 1..3; using %d\n", "참고: --depth는 1~3만 가능합니다. %d로 진행합니다\n"), min(max(*depth, 1), 3))
-		*depth = min(max(*depth, 1), 3)
+		opt.depth = min(max(opt.depth, 1), 6)
+	} else if opt.depth < 1 || opt.depth > 3 {
+		fmt.Fprintf(os.Stderr, tr("note: --depth is limited to 1..3; using %d\n", "참고: --depth는 1~3만 가능합니다. %d로 진행합니다\n"), min(max(opt.depth, 1), 3))
+		opt.depth = min(max(opt.depth, 1), 3)
 	}
+}
 
-	switch cmd {
-	case "help":
-		fmt.Println(usage())
-		return
-	case "doctor":
-		doctor()
-		return
+// openRepo settles the repository root and opens its index; the caller closes q.db.
+func openRepo() *Q {
+	if !rootGiven(opt.fs) { // like git: work from anywhere inside the repository
+		opt.root = findRoot(opt.root)
 	}
-
-	if cmd == "version" {
-		fmt.Println("rintel", version)
-		return
-	}
-	if !rootGiven(fs) { // like git: work from anywhere inside the repository
-		*root = findRoot(*root)
-	}
-	if st, err := os.Stat(*root); err != nil || !st.IsDir() {
-		die(3, fmt.Sprintf(tr("not a directory: %s", "디렉터리가 아닙니다: %s"), *root))
+	if st, err := os.Stat(opt.root); err != nil || !st.IsDir() {
+		die(3, fmt.Sprintf(tr("not a directory: %s", "디렉터리가 아닙니다: %s"), opt.root))
 	}
 	// Nothing to analyze: say so instead of creating .ri/ and printing a table of zeros.
-	if _, err := os.Stat(filepath.Join(*root, ".ri", "cache", "index.db")); err != nil && cmd != "mcp" && !hasSources(*root) {
-		abs, _ := filepath.Abs(*root)
-		found := otherSources(*root)
+	if _, err := os.Stat(filepath.Join(opt.root, ".ri", "cache", "index.db")); err != nil && opt.cmd != "mcp" && !hasSources(opt.root) {
+		abs, _ := filepath.Abs(opt.root)
+		found := otherSources(opt.root)
 		die(3, fmt.Sprintf(tr("nothing to analyze under %s: rintel reads Java, Go, TypeScript/JavaScript (and Vue) and Python.%s Run it in a repository root, or pass -C <dir>.",
 			"%s 아래에 분석할 소스가 없습니다. rintel은 Java, Go, TypeScript/JavaScript(Vue 포함), Python을 분석합니다.%s 저장소 루트에서 실행하거나 -C <디렉터리>를 지정하세요."), abs, found))
 	}
-	displayRoot = *root
-	db, err := openDB(*root)
+	displayRoot = opt.root
+	db, err := openDB(opt.root)
 	if err != nil {
 		die(3, err)
 	}
-	defer db.Close()
-	q := &Q{*root, db}
-	doScan := func(full bool) *ScanResult {
-		fmt.Fprintln(os.Stderr, tr("Analyzing repository…", "저장소를 분석하는 중…"))
-		r, err := scan(*root, db, full)
+	return &Q{opt.root, db}
+}
+
+func doScan(q *Q, full bool) *ScanResult {
+	fmt.Fprintln(os.Stderr, tr("Analyzing repository…", "저장소를 분석하는 중…"))
+	r, err := scan(q.root, q.db, full)
+	if err != nil {
+		die(3, err)
+	}
+	return r
+}
+
+func runScan(q *Q) {
+	r := doScan(q, opt.full)
+	if opt.format == "json" {
+		printJSON(r)
+		return
+	}
+	mode := tr("incremental", "증분")
+	if r.Full {
+		mode = tr("full", "전체")
+	}
+	fmt.Printf(tr("Scan %d (%s): %d files, %d re-analyzed, %d ms\n", "스캔 %d (%s): 파일 %d개, 재분석 %d개, %d ms\n"), r.ScanID, mode, r.Files, r.Parsed, r.DurationMs)
+	if ov, err := q.Overview(); err == nil {
+		printStats(ov)
+	}
+}
+
+func runReport(q *Q) {
+	html, err := q.Report(map[bool]string{true: "ko", false: "en"}[korean], opt.source)
+	if err != nil {
+		die(3, err)
+	}
+	if opt.out == "" { // under .ri/cache: regenerable, and already ignored by git, so it is not committed by accident
+		opt.out = filepath.Join(opt.root, ".ri", "cache", "report.html")
+	}
+	if err := os.WriteFile(opt.out, html, 0o644); err != nil {
+		die(3, err)
+	}
+	abs, _ := filepath.Abs(opt.out)
+	fmt.Printf(tr("Report written to %s (%d KB)\n", "보고서를 만들었습니다: %s (%d KB)\n"), abs, len(html)/1024)
+	if opt.source {
+		fmt.Println(tr("It contains the source code. Check before sharing it outside the team.", "소스 코드가 포함되어 있습니다. 팀 밖으로 공유하기 전에 확인하세요."))
+	}
+	if !opt.open {
+		fmt.Println(tr("Open it in a browser, or run `rintel report --open`.", "브라우저로 열거나 `rintel report --open`을 실행하세요."))
+		return
+	}
+	opener := "xdg-open"
+	if _, err := exec.LookPath("open"); err == nil {
+		opener = "open"
+	}
+	if err := exec.Command(opener, abs).Start(); err != nil {
+		die(3, err)
+	}
+}
+
+func runMetrics(q *Q) {
+	m, err := q.Metrics()
+	if err != nil {
+		die(3, err)
+	}
+	n := opt.top
+	if opt.format != "text" && !flagGiven("top") {
+		n = 0 // machine formats carry everything unless --top was given
+	}
+	m = m.limit(n, opt.tests)
+	switch opt.format {
+	case "json":
+		printJSON(m)
+	case "csv":
+		head, rows := m.table(opt.scope, func(id string) string { return id })
+		w := csv.NewWriter(os.Stdout)
+		w.Write(head)
+		w.WriteAll(rows)
+	default:
+		staleNote(m.Scan)
+		head, rows := m.table(opt.scope, short)
+		printMetricsTable(head, rows, opt.scope)
+	}
+}
+
+// columnWidths shortens over-long first cells in place and returns each column's width.
+func columnWidths(head []string, rows [][]string) []int {
+	width := make([]int, len(head))
+	for _, r := range append([][]string{head}, rows...) {
+		for i, c := range r {
+			if i == 0 && utf8.RuneCountInString(c) > 60 { // one long signature must not push every column off screen
+				r[i] = string([]rune(c)[:59]) + "…"
+			}
+			width[i] = max(width[i], utf8.RuneCountInString(r[i]))
+		}
+	}
+	return width
+}
+
+func printMetricsTable(head []string, rows [][]string, scope string) {
+	width := columnWidths(head, rows)
+	for _, r := range append([][]string{head}, rows...) {
+		for i, c := range r {
+			if i == 0 || i == len(r)-1 && scope != "package" && scope != "file" {
+				fmt.Printf("%-*s  ", width[i], c)
+			} else {
+				fmt.Printf("%*s  ", width[i], c)
+			}
+		}
+		fmt.Println()
+	}
+	if len(rows) == 0 {
+		fmt.Println(tr("(nothing to show)", "(표시할 항목 없음)"))
+	}
+}
+
+func runDeps(q *Q) {
+	d, err := q.Deps(opt.tests, opt.format == "json")
+	if err != nil {
+		die(3, err)
+	}
+	if opt.format == "json" {
+		printJSON(d)
+	} else {
+		staleNote(d.Scan)
+		writeDeps(os.Stdout, d, opt.format)
+	}
+}
+
+func runCheck(q *Q) {
+	c, err := q.Checks()
+	if err != nil {
+		die(3, err)
+	}
+	narrowChecks(q, c)
+	switch opt.format {
+	case "json":
+		printJSON(c)
+	case "sarif":
+		writeSARIF(os.Stdout, c)
+	default:
+		staleNote(c.Scan)
+		writeChecks(os.Stdout, c)
+	}
+	if (opt.failOn == "warning" && c.Warnings > 0) || (opt.failOn == "note" && c.Warnings+c.Notes > 0) {
+		os.Exit(1)
+	}
+	if c.Dependencies != nil && c.Dependencies.Error != "" { // asked for and not done: a gate must not pass on that
+		os.Exit(3)
+	}
+}
+
+// narrowChecks adds the dependency check and keeps only the findings the flags ask for.
+func narrowChecks(q *Q, c *CheckResult) {
+	if opt.vulns {
+		checkVulns(q, c)
+	}
+	if opt.category != "" {
+		filterCategory(c, opt.category)
+	}
+	if opt.since != "" { // a legacy code base: hold only the files this branch touched to the rules
+		ranges, _, err := changedLines(opt.root, opt.since)
 		if err != nil {
 			die(3, err)
 		}
-		return r
+		keepFindings(c, func(f Finding) bool { _, ok := ranges[f.File]; return ok })
 	}
-	if cmd == "mcp" {
-		if err := serveMCP(q); err != nil {
-			die(3, err)
-		}
-		return
+}
+
+func checkVulns(q *Q, c *CheckResult) {
+	// The only network use in rintel, so say so before it happens.
+	fmt.Fprintln(os.Stderr, tr("Looking up dependency versions at osv.dev: package names and versions are sent over the network.",
+		"osv.dev에서 의존성 버전을 조회합니다. 패키지 이름과 버전이 네트워크로 전송됩니다."))
+	q.addVulns(c)
+	if d := c.Dependencies; d != nil && d.Error != "" {
+		fmt.Fprintf(os.Stderr, tr("Dependency check NOT done: osv.dev could not be reached (%s).\nCheck the network or proxy (HTTPS_PROXY), or run without --vulns. The other checks below are complete.\n",
+			"의존성 검사를 하지 못했습니다: osv.dev에 연결할 수 없습니다 (%s).\n네트워크나 프록시(HTTPS_PROXY)를 확인하거나 --vulns 없이 실행하세요. 아래의 다른 점검은 정상 완료됐습니다.\n"), d.Error)
+	} else if d != nil {
+		fmt.Fprintf(os.Stderr, tr("Network ok: %d dependency versions checked.\n", "네트워크 정상: 의존성 버전 %d개를 확인했습니다.\n"), d.Packages)
 	}
-	if cmd == "scan" {
-		r := doScan(*full)
-		if *format == "json" {
-			printJSON(r)
-			return
-		}
-		mode := tr("incremental", "증분")
-		if r.Full {
-			mode = tr("full", "전체")
-		}
-		fmt.Printf(tr("Scan %d (%s): %d files, %d re-analyzed, %d ms\n", "스캔 %d (%s): 파일 %d개, 재분석 %d개, %d ms\n"), r.ScanID, mode, r.Files, r.Parsed, r.DurationMs)
-		if o, err := q.Overview(); err == nil {
-			printStats(o)
-		}
-		return
+}
+
+func filterCategory(c *CheckResult, category string) {
+	if category != "security" && category != "quality" {
+		usageErr(fmt.Sprintf(tr("unsupported --category %q (use security or quality)", "지원하지 않는 --category %q (security, quality)"), category))
 	}
-	// queries just work: no separate scan step, and never an answer from a stale index unless asked for
-	if !*noScan {
-		if si, err := q.scanInfo(); errors.Is(err, errNoScan) || (err == nil && si.Stale) {
-			doScan(false)
+	in := map[string]bool{}
+	rules := c.Rules[:0]
+	for _, r := range c.Rules {
+		if r.Category == category {
+			in[r.ID] = true
+			rules = append(rules, r)
 		}
 	}
-	if cmd == "report" {
-		html, err := q.Report(map[bool]string{true: "ko", false: "en"}[korean], *source)
-		if err != nil {
-			die(3, err)
+	c.Rules = rules
+	keepFindings(c, func(f Finding) bool { return in[f.Rule] })
+}
+
+// keepFindings narrows the result and recounts.
+func keepFindings(c *CheckResult, ok func(Finding) bool) {
+	kept := c.Findings[:0]
+	count := map[string]int{}
+	c.Warnings, c.Notes = 0, 0
+	for _, f := range c.Findings {
+		if !ok(f) {
+			continue
 		}
-		if *out == "" { // under .ri/cache: regenerable, and already ignored by git, so it is not committed by accident
-			*out = filepath.Join(*root, ".ri", "cache", "report.html")
-		}
-		if err := os.WriteFile(*out, html, 0o644); err != nil {
-			die(3, err)
-		}
-		abs, _ := filepath.Abs(*out)
-		fmt.Printf(tr("Report written to %s (%d KB)\n", "보고서를 만들었습니다: %s (%d KB)\n"), abs, len(html)/1024)
-		if *source {
-			fmt.Println(tr("It contains the source code. Check before sharing it outside the team.", "소스 코드가 포함되어 있습니다. 팀 밖으로 공유하기 전에 확인하세요."))
-		}
-		if *open {
-			opener := "xdg-open"
-			if _, err := exec.LookPath("open"); err == nil {
-				opener = "open"
-			}
-			if err := exec.Command(opener, abs).Start(); err != nil {
-				die(3, err)
-			}
+		kept = append(kept, f)
+		count[f.Rule]++
+		if f.Severity == "note" {
+			c.Notes++
 		} else {
-			fmt.Println(tr("Open it in a browser, or run `rintel report --open`.", "브라우저로 열거나 `rintel report --open`을 실행하세요."))
+			c.Warnings++
 		}
+	}
+	c.Findings = kept
+	for i := range c.Rules {
+		c.Rules[i].Count = count[c.Rules[i].ID]
+	}
+}
+
+func runImpact(q *Q) {
+	r, err := q.Impact(opt.base, opt.depth)
+	if err != nil {
+		die(3, err)
+	}
+	if opt.format == "json" {
+		printJSON(r)
+	} else {
+		writeImpact(os.Stdout, r, opt.format == "md")
+	}
+}
+
+// runQuery answers the symbol and overview commands: stats, api, find, callers, callees, refs.
+func runQuery(q *Q) {
+	result, err := lookup(q)
+	queryFailed(err)
+	if opt.format == "json" {
+		printJSON(result)
 		return
 	}
-	if cmd == "metrics" {
-		m, err := q.Metrics()
-		if err != nil {
-			die(3, err)
+	switch r := result.(type) {
+	case *Overview:
+		staleNote(r.Scan)
+		printStats(r)
+	case *SearchResult:
+		staleNote(r.Scan)
+		printRows(searchRows(r), tr("No symbols match.", "일치하는 심볼이 없습니다."))
+		truncated(r.Page)
+	case *APIResult:
+		staleNote(r.Scan)
+		var rows [][2]string
+		for _, e := range r.Endpoints {
+			rows = append(rows, [2]string{fmt.Sprintf("%-6s %-34s %s", e.Method, e.Path, handlerLabel(e.Handler)), loc(e.Location)})
 		}
-		n := *top
-		if *format != "text" {
-			n = 0 // machine formats carry everything unless --top was given
-			fs.Visit(func(f *flag.Flag) {
-				if f.Name == "top" {
-					n = *top
-				}
-			})
-		}
-		m = m.limit(n, *tests)
-		switch *format {
-		case "json":
-			printJSON(m)
-		case "csv":
-			head, rows := m.table(scope, func(id string) string { return id })
-			w := csv.NewWriter(os.Stdout)
-			w.Write(head)
-			w.WriteAll(rows)
-		default:
-			staleNote(m.Scan)
-			head, rows := m.table(scope, short)
-			width := make([]int, len(head))
-			for _, r := range append([][]string{head}, rows...) {
-				for i, c := range r {
-					if i == 0 && utf8.RuneCountInString(c) > 60 { // one long signature must not push every column off screen
-						r[i] = string([]rune(c)[:59]) + "…"
-					}
-					width[i] = max(width[i], utf8.RuneCountInString(r[i]))
-				}
-			}
-			for _, r := range append([][]string{head}, rows...) {
-				for i, c := range r {
-					if i == 0 || i == len(r)-1 && scope != "package" && scope != "file" {
-						fmt.Printf("%-*s  ", width[i], c)
-					} else {
-						fmt.Printf("%*s  ", width[i], c)
-					}
-				}
-				fmt.Println()
-			}
-			if len(rows) == 0 {
-				fmt.Println(tr("(nothing to show)", "(표시할 항목 없음)"))
-			}
-		}
-		return
+		printRows(rows, tr("No REST endpoints found.", "REST 엔드포인트를 찾지 못했습니다."))
+		truncated(r.Page)
+	case *NeighborsResult:
+		staleNote(r.Scan)
+		printTree(q, r, opt.cmd)
 	}
-	switch cmd {
-	case "deps":
-		d, err := q.Deps(*tests, *format == "json")
-		if err != nil {
-			die(3, err)
-		}
-		if *format == "json" {
-			printJSON(d)
-		} else {
-			staleNote(d.Scan)
-			writeDeps(os.Stdout, d, *format)
-		}
-		return
-	case "check":
-		c, err := q.Checks()
-		if err != nil {
-			die(3, err)
-		}
-		if *vulns {
-			// The only network use in rintel, so say so before it happens.
-			fmt.Fprintln(os.Stderr, tr("Looking up dependency versions at osv.dev: package names and versions are sent over the network.",
-				"osv.dev에서 의존성 버전을 조회합니다. 패키지 이름과 버전이 네트워크로 전송됩니다."))
-			q.addVulns(c)
-			if d := c.Dependencies; d != nil && d.Error != "" {
-				fmt.Fprintf(os.Stderr, tr("Dependency check NOT done: osv.dev could not be reached (%s).\nCheck the network or proxy (HTTPS_PROXY), or run without --vulns. The other checks below are complete.\n",
-					"의존성 검사를 하지 못했습니다: osv.dev에 연결할 수 없습니다 (%s).\n네트워크나 프록시(HTTPS_PROXY)를 확인하거나 --vulns 없이 실행하세요. 아래의 다른 점검은 정상 완료됐습니다.\n"), d.Error)
-			} else if d != nil {
-				fmt.Fprintf(os.Stderr, tr("Network ok: %d dependency versions checked.\n", "네트워크 정상: 의존성 버전 %d개를 확인했습니다.\n"), d.Packages)
-			}
-		}
-		keep := func(ok func(Finding) bool) { // narrow the result and recount
-			kept := c.Findings[:0]
-			count := map[string]int{}
-			c.Warnings, c.Notes = 0, 0
-			for _, f := range c.Findings {
-				if !ok(f) {
-					continue
-				}
-				kept = append(kept, f)
-				count[f.Rule]++
-				if f.Severity == "note" {
-					c.Notes++
-				} else {
-					c.Warnings++
-				}
-			}
-			c.Findings = kept
-			for i := range c.Rules {
-				c.Rules[i].Count = count[c.Rules[i].ID]
-			}
-		}
-		if *category != "" {
-			if *category != "security" && *category != "quality" {
-				usageErr(fmt.Sprintf(tr("unsupported --category %q (use security or quality)", "지원하지 않는 --category %q (security, quality)"), *category))
-			}
-			in := map[string]bool{}
-			rules := c.Rules[:0]
-			for _, r := range c.Rules {
-				if r.Category == *category {
-					in[r.ID] = true
-					rules = append(rules, r)
-				}
-			}
-			c.Rules = rules
-			keep(func(f Finding) bool { return in[f.Rule] })
-		}
-		if *since != "" { // a legacy code base: hold only the files this branch touched to the rules
-			ranges, _, err := changedLines(*root, *since)
-			if err != nil {
-				die(3, err)
-			}
-			keep(func(f Finding) bool { _, ok := ranges[f.File]; return ok })
-		}
-		switch *format {
-		case "json":
-			printJSON(c)
-		case "sarif":
-			writeSARIF(os.Stdout, c)
-		default:
-			staleNote(c.Scan)
-			writeChecks(os.Stdout, c)
-		}
-		if (*failOn == "warning" && c.Warnings > 0) || (*failOn == "note" && c.Warnings+c.Notes > 0) {
-			os.Exit(1)
-		}
-		if c.Dependencies != nil && c.Dependencies.Error != "" { // asked for and not done: a gate must not pass on that
-			os.Exit(3)
-		}
-		return
-	case "impact":
-		r, err := q.Impact(*base, *depth)
-		if err != nil {
-			die(3, err)
-		}
-		if *format == "json" {
-			printJSON(r)
-		} else {
-			writeImpact(os.Stdout, r, *format == "md")
-		}
-		return
-	}
-	var result any
-	switch cmd {
+}
+
+func lookup(q *Q) (any, error) {
+	switch opt.cmd {
 	case "stats":
-		result, err = q.Overview()
+		return q.Overview()
 	case "api":
-		result, err = q.APISpec(*prefix, 200, "")
+		return q.APISpec(opt.prefix, 200, "")
 	case "find":
-		result, err = q.Search(pos[0], "", "", 200, "")
+		return q.Search(opt.pos[0], "", "", 200, "")
 	case "callers":
-		result, err = q.Neighbors(pos[0], "in", *depth, "calls", 200, "")
+		return q.Neighbors(opt.pos[0], "in", opt.depth, "calls", 200, "")
 	case "callees":
-		result, err = q.Neighbors(pos[0], "out", *depth, "calls", 200, "")
+		return q.Neighbors(opt.pos[0], "out", opt.depth, "calls", 200, "")
 	case "refs":
-		result, err = q.Neighbors(pos[0], "in", 1, "", 200, "")
+		return q.Neighbors(opt.pos[0], "in", 1, "", 200, "")
 	}
+	return nil, nil
+}
+
+// queryFailed exits when a lookup failed, with hints for a name that matched nothing.
+func queryFailed(err error) {
 	var nf *notFoundError
 	if errors.As(err, &nf) {
 		fmt.Fprintf(os.Stderr, tr("rintel: no symbol named %q\n", "rintel: %q라는 심볼이 없습니다\n"), nf.Ref)
@@ -524,100 +662,99 @@ func main() {
 	if err != nil {
 		die(3, err)
 	}
-	if *format == "json" {
-		printJSON(result)
-		return
-	}
-	switch r := result.(type) {
-	case *Overview:
-		staleNote(r.Scan)
-		printStats(r)
-	case *SearchResult:
-		staleNote(r.Scan)
-		var rows [][2]string
-		for _, s := range r.Symbols {
-			name := short(s.ID)
-			switch s.Synthetic { // explain symbols the reader will not find in the source
-			case "lombok":
-				name += tr("  (generated by Lombok)", "  (Lombok 생성)")
-			case "implicit":
-				name += tr("  (implicit)", "  (암시적)")
-			}
-			kind := s.Type
-			if s.Type == "class" && s.Kind != "" { // interface, struct, file, ... says more than "class"
-				kind = s.Kind
-			}
-			rows = append(rows, [2]string{fmt.Sprintf("%-11s %s", kind, name), loc(s.Location)})
+}
+
+func searchRows(r *SearchResult) [][2]string {
+	var rows [][2]string
+	for _, s := range r.Symbols {
+		name := short(s.ID)
+		switch s.Synthetic { // explain symbols the reader will not find in the source
+		case "lombok":
+			name += tr("  (generated by Lombok)", "  (Lombok 생성)")
+		case "implicit":
+			name += tr("  (implicit)", "  (암시적)")
 		}
-		printRows(rows, tr("No symbols match.", "일치하는 심볼이 없습니다."))
-		truncated(r.Page)
-	case *APIResult:
-		staleNote(r.Scan)
-		var rows [][2]string
-		for _, e := range r.Endpoints {
-			rows = append(rows, [2]string{fmt.Sprintf("%-6s %-34s %s", e.Method, e.Path, handlerLabel(e.Handler)), loc(e.Location)})
+		kind := s.Type
+		if s.Type == "class" && s.Kind != "" { // interface, struct, file, ... says more than "class"
+			kind = s.Kind
 		}
-		printRows(rows, tr("No REST endpoints found.", "REST 엔드포인트를 찾지 못했습니다."))
-		truncated(r.Page)
-	case *NeighborsResult:
-		staleNote(r.Scan)
-		printTree(q, r, cmd)
+		rows = append(rows, [2]string{fmt.Sprintf("%-11s %s", kind, name), loc(s.Location)})
 	}
+	return rows
 }
 
 // doctor reports which languages can be analyzed on this machine. Each needs its own toolchain; none is required for the others.
 func doctor() {
-	have := func(bin string) bool {
-		p, err := exec.LookPath(bin)
-		if err != nil {
-			fmt.Printf("--   %-6s %s\n", bin, tr("not found on PATH", "PATH에 없습니다"))
-			return false
-		}
-		fmt.Printf("ok   %-6s %s\n", bin, p)
-		return true
-	}
-	have("git") // optional: without it scans just carry no commit
-	java, javac := have("java"), have("javac")
+	doctorHave("git") // optional: without it scans just carry no commit
 	usable := 0
-	if java && javac {
-		if _, err := adapterDir(); err != nil {
-			fmt.Println("FAIL Java: " + err.Error())
-		} else {
-			fmt.Println("ok   " + tr("Java analysis ready (adapter compiled)", "Java 분석 가능 (어댑터 컴파일됨)"))
+	for _, ready := range []func() bool{doctorJava, doctorGo, doctorTypeScript, doctorPython} {
+		if ready() {
 			usable++
 		}
-	} else {
-		fmt.Println("--   " + tr("Java analysis unavailable: needs a JDK 17+ with javac", "Java 분석 불가: JDK 17 이상(javac 포함)이 필요합니다"))
-	}
-	if have("go") {
-		if goroot, modcache, err := goEnv(); err != nil {
-			fmt.Println("FAIL Go: " + err.Error())
-		} else {
-			fmt.Printf("ok   "+tr("Go analysis ready (GOROOT %s, module cache %s)", "Go 분석 가능 (GOROOT %s, 모듈 캐시 %s)")+"\n", goroot, modcache)
-			usable++
-		}
-	} else {
-		fmt.Println("--   " + tr("Go analysis unavailable: needs the Go toolchain (its standard library sources are read)", "Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)"))
-	}
-	if have("node") {
-		if _, err := tsAdapterDir(); err != nil {
-			fmt.Println("FAIL TypeScript: " + err.Error())
-		} else {
-			fmt.Println("ok   " + tr("TypeScript/JavaScript/Vue analysis ready (bundled TypeScript 5.9.3 compiler)", "TypeScript/JavaScript/Vue 분석 가능 (내장 TypeScript 5.9.3 컴파일러)"))
-			usable++
-		}
-	} else {
-		fmt.Println("--   " + tr("TypeScript/JavaScript analysis unavailable: needs Node.js 18+", "TypeScript/JavaScript 분석 불가: Node.js 18 이상이 필요합니다"))
-	}
-	if have("python3") {
-		fmt.Println("ok   " + tr("Python analysis ready", "Python 분석 가능"))
-		usable++
-	} else {
-		fmt.Println("--   " + tr("Python analysis unavailable: needs python3 (3.8+)", "Python 분석 불가: python3(3.8 이상)가 필요합니다"))
 	}
 	if usable == 0 {
 		die(3, tr("no language can be analyzed on this machine", "이 PC에서 분석할 수 있는 언어가 없습니다"))
 	}
+}
+
+func doctorHave(bin string) bool {
+	p, err := exec.LookPath(bin)
+	if err != nil {
+		fmt.Printf("--   %-6s %s\n", bin, tr("not found on PATH", "PATH에 없습니다"))
+		return false
+	}
+	fmt.Printf("ok   %-6s %s\n", bin, p)
+	return true
+}
+
+func doctorJava() bool {
+	java, javac := doctorHave("java"), doctorHave("javac")
+	if !java || !javac {
+		fmt.Println("--   " + tr("Java analysis unavailable: needs a JDK 17+ with javac", "Java 분석 불가: JDK 17 이상(javac 포함)이 필요합니다"))
+		return false
+	}
+	if _, err := adapterDir(); err != nil {
+		fmt.Println("FAIL Java: " + err.Error())
+		return false
+	}
+	fmt.Println("ok   " + tr("Java analysis ready (adapter compiled)", "Java 분석 가능 (어댑터 컴파일됨)"))
+	return true
+}
+
+func doctorGo() bool {
+	if !doctorHave("go") {
+		fmt.Println("--   " + tr("Go analysis unavailable: needs the Go toolchain (its standard library sources are read)", "Go 분석 불가: Go 툴체인이 필요합니다 (표준 라이브러리 소스를 읽습니다)"))
+		return false
+	}
+	goroot, modcache, err := goEnv()
+	if err != nil {
+		fmt.Println("FAIL Go: " + err.Error())
+		return false
+	}
+	fmt.Printf("ok   "+tr("Go analysis ready (GOROOT %s, module cache %s)", "Go 분석 가능 (GOROOT %s, 모듈 캐시 %s)")+"\n", goroot, modcache)
+	return true
+}
+
+func doctorTypeScript() bool {
+	if !doctorHave("node") {
+		fmt.Println("--   " + tr("TypeScript/JavaScript analysis unavailable: needs Node.js 18+", "TypeScript/JavaScript 분석 불가: Node.js 18 이상이 필요합니다"))
+		return false
+	}
+	if _, err := tsAdapterDir(); err != nil {
+		fmt.Println("FAIL TypeScript: " + err.Error())
+		return false
+	}
+	fmt.Println("ok   " + tr("TypeScript/JavaScript/Vue analysis ready (bundled TypeScript 5.9.3 compiler)", "TypeScript/JavaScript/Vue 분석 가능 (내장 TypeScript 5.9.3 컴파일러)"))
+	return true
+}
+
+func doctorPython() bool {
+	if !doctorHave("python3") {
+		fmt.Println("--   " + tr("Python analysis unavailable: needs python3 (3.8+)", "Python 분석 불가: python3(3.8 이상)가 필요합니다"))
+		return false
+	}
+	fmt.Println("ok   " + tr("Python analysis ready", "Python 분석 가능"))
+	return true
 }
 
 // otherSources names the languages found that rintel does not analyze, so "nothing to analyze" is not a dead end.
@@ -661,20 +798,28 @@ func short(id string) string {
 		s := id[3:]
 		return strings.Replace(s[strings.LastIndex(s, "/")+1:], "#", ".", 1)
 	}
-	if strings.HasPrefix(id, "go:") { // Go: package name + declaration, the way Go code refers to things (web.Server.handle)
-		s := id[3:]
-		i := strings.LastIndex(s, "/")
-		s = s[i+1:]
-		pkg, name, _ := strings.Cut(s, ".")
-		if i < 0 { // the module's root package: its directory name says nothing, so leave the qualifier out
-			pkg = ""
-		}
-		if strings.HasSuffix(name, "_go") { // the per-file container of package-level declarations
-			return strings.TrimPrefix(pkg+"/", "/") + strings.TrimSuffix(name, "_go") + ".go"
-		}
-		name = strings.Replace(strings.Replace(name, "_go#", ".go:", 1), "#", ".", 1)
-		return strings.TrimPrefix(pkg+"."+name, ".")
+	if strings.HasPrefix(id, "go:") {
+		return shortGo(id[3:])
 	}
+	return shortJava(id)
+}
+
+// shortGo is package name + declaration, the way Go code refers to things (web.Server.handle).
+func shortGo(s string) string {
+	i := strings.LastIndex(s, "/")
+	s = s[i+1:]
+	pkg, name, _ := strings.Cut(s, ".")
+	if i < 0 { // the module's root package: its directory name says nothing, so leave the qualifier out
+		pkg = ""
+	}
+	if strings.HasSuffix(name, "_go") { // the per-file container of package-level declarations
+		return strings.TrimPrefix(pkg+"/", "/") + strings.TrimSuffix(name, "_go") + ".go"
+	}
+	name = strings.Replace(strings.Replace(name, "_go#", ".go:", 1), "#", ".", 1)
+	return strings.TrimPrefix(pkg+"."+name, ".")
+}
+
+func shortJava(id string) string {
 	s, sig := id[strings.Index(id, ":")+1:], ""
 	if i := strings.Index(s, "("); i >= 0 {
 		s, sig = s[:i], s[i:]
@@ -734,6 +879,27 @@ func printRows(rows [][2]string, empty string) {
 }
 
 func printTree(q *Q, r *NeighborsResult, cmd string) {
+	children := treeChildren(r)
+	none := map[string]string{
+		"callers": tr("no callers found", "호출하는 곳 없음"),
+		"callees": tr("calls nothing", "호출하는 대상 없음"),
+		"refs":    tr("no references found", "참조하는 곳 없음"),
+	}[cmd]
+	var rows [][2]string
+	for _, c := range r.ExpandedFrom {
+		rows = append(rows, [2]string{fmt.Sprintf(tr("%s is a class: showing its methods and constructors.", "%s는 클래스이므로 메서드와 생성자 기준으로 보여줍니다."), short(c)), ""})
+	}
+	rows, shown := treeRootRows(q, r, children, none, rows)
+	if shown == 0 {
+		rows = append(rows, [2]string{fmt.Sprintf(tr("(%s for any of %d symbols)", "(심볼 %[2]d개 모두 %[1]s)"), none, len(r.Roots)), ""})
+	}
+	printRows(rows, "")
+	truncated(r.Page)
+	treeUnresolvedNote(q, r)
+}
+
+// treeChildren groups the edges under the node they hang from in the printed tree.
+func treeChildren(r *NeighborsResult) map[string][]Edge {
 	children := map[string][]Edge{}
 	for _, e := range r.Edges {
 		parent := e.From
@@ -742,31 +908,16 @@ func printTree(q *Q, r *NeighborsResult, cmd string) {
 		}
 		children[parent] = append(children[parent], e)
 	}
-	arrow := "→ "
-	if r.Direction == "in" {
-		arrow = "← "
-	}
-	none := map[string]string{
-		"callers": tr("no callers found", "호출하는 곳 없음"),
-		"callees": tr("calls nothing", "호출하는 대상 없음"),
-		"refs":    tr("no references found", "참조하는 곳 없음"),
-	}[cmd]
-	var rows [][2]string
+	return children
+}
+
+// treeRootRows appends a tree per root to rows and says how many roots it showed.
+func treeRootRows(q *Q, r *NeighborsResult, children map[string][]Edge, none string, rows [][2]string) ([][2]string, int) {
 	seen := map[string]bool{}
 	var walk func(node string, indent string)
 	walk = func(node, indent string) {
 		for _, e := range children[node] {
-			child := e.To
-			if r.Direction == "in" {
-				child = e.From
-			}
-			line := indent + arrow + short(child)
-			if e.Relation != "calls" {
-				line += "  [" + e.Relation + "]"
-			}
-			if e.Evidence == "heuristic" { // facts carry no badge; only inferences are marked
-				line += "  ~" + tr("inferred", "추정") + ": " + e.Rule
-			}
+			line, child := treeEdgeLine(e, r.Direction == "in", indent)
 			rows = append(rows, [2]string{line, loc(e.At)})
 			if !seen[child] {
 				seen[child] = true
@@ -777,9 +928,6 @@ func printTree(q *Q, r *NeighborsResult, cmd string) {
 	for _, root := range r.Roots {
 		seen[root] = true
 	}
-	for _, c := range r.ExpandedFrom {
-		rows = append(rows, [2]string{fmt.Sprintf(tr("%s is a class: showing its methods and constructors.", "%s는 클래스이므로 메서드와 생성자 기준으로 보여줍니다."), short(c)), ""})
-	}
 	shown := 0
 	for _, root := range r.Roots {
 		if len(children[root]) == 0 && len(r.Roots) > 1 {
@@ -789,23 +937,34 @@ func printTree(q *Q, r *NeighborsResult, cmd string) {
 			rows = append(rows, [2]string{"", ""})
 		}
 		shown++
-		head := short(root)
-		if s := q.symbol(r.Scan.ID, root); s.Location != nil {
-			rows = append(rows, [2]string{head, loc(s.Location)})
-		} else {
-			rows = append(rows, [2]string{head, loc(nil)})
-		}
+		rows = append(rows, [2]string{short(root), loc(q.symbol(r.Scan.ID, root).Location)})
 		if len(children[root]) == 0 {
 			rows = append(rows, [2]string{"  (" + none + ")", ""})
 		}
 		walk(root, "  ")
 	}
-	if shown == 0 {
-		rows = append(rows, [2]string{fmt.Sprintf(tr("(%s for any of %d symbols)", "(심볼 %[2]d개 모두 %[1]s)"), none, len(r.Roots)), ""})
+	return rows, shown
+}
+
+// treeEdgeLine is the printed line of edge e and the node it leads to.
+func treeEdgeLine(e Edge, in bool, indent string) (line, child string) {
+	arrow, child := "→ ", e.To
+	if in {
+		arrow, child = "← ", e.From
 	}
-	printRows(rows, "")
-	truncated(r.Page)
-	// an empty or short list is only trustworthy if the reader knows what analysis could not see
+	line = indent + arrow + short(child)
+	if e.Relation != "calls" {
+		line += "  [" + e.Relation + "]"
+	}
+	if e.Evidence == "heuristic" { // facts carry no badge; only inferences are marked
+		line += "  ~" + tr("inferred", "추정") + ": " + e.Rule
+	}
+	return line, child
+}
+
+// treeUnresolvedNote warns that the tree may be incomplete: an empty or short list is only trustworthy if the reader
+// knows what analysis could not see.
+func treeUnresolvedNote(q *Q, r *NeighborsResult) {
 	if r.Direction == "out" && r.UnresolvedCount > 0 {
 		fmt.Printf(tr("\n%d call(s) inside this symbol could not be resolved, so the list may be incomplete.\n",
 			"\n이 심볼 안의 호출 %d건을 해석하지 못해 목록이 불완전할 수 있습니다.\n"), r.UnresolvedCount)
@@ -866,6 +1025,11 @@ func printStats(o *Overview) {
 	if len(o.MissingPackages) > 0 {
 		row("Missing libraries", "없는 라이브러리", strings.Join(o.MissingPackages, ", "))
 	}
+	printStatsHints(o)
+}
+
+// printStatsHints tells how to close the gaps the scan reported.
+func printStatsHints(o *Overview) {
 	if o.Unresolved["missing-classpath"]+o.Unresolved["missing-type"] > 0 {
 		fmt.Println(tr("\nHint: some libraries were not found in the local Gradle/Maven cache. Build the project once, or list the jars in .ri/classpath.",
 			"\n힌트: 일부 라이브러리를 로컬 Gradle/Maven 캐시에서 찾지 못했습니다. 프로젝트를 한 번 빌드하거나 .ri/classpath에 JAR 경로를 적어 주세요."))

@@ -37,37 +37,49 @@ type DepCheck struct {
 
 // repoFiles lists the files git tracks (an ignored .env is not a leak), or every file when this is not a git repository.
 func repoFiles(root string) []string {
+	var all []string
+	if s := gitOut(root, "ls-files"); s != "" {
+		for _, rel := range strings.Split(s, "\n") {
+			if rel == printable(rel) && !strings.HasPrefix(rel, "\"") { // git quotes names with unusual bytes
+				all = append(all, rel)
+			}
+		}
+	} else {
+		all = repoFilesWalk(root)
+	}
 	var out []string
-	keep := func(rel string) {
+	for _, rel := range all {
 		if !strings.Contains("/"+rel, "/node_modules/") && !strings.Contains("/"+rel, "/vendor/") && !strings.Contains("/"+rel, "/testdata/") {
 			out = append(out, rel)
 		}
 	}
-	if s := gitOut(root, "ls-files"); s != "" {
-		for _, rel := range strings.Split(s, "\n") {
-			if rel == printable(rel) && !strings.HasPrefix(rel, "\"") { // git quotes names with unusual bytes
-				keep(rel)
-			}
-		}
-		return out
-	}
+	return out
+}
+
+// repoFilesWalk lists the regular files under root, outside hidden and build output directories.
+func repoFilesWalk(root string) []string {
+	var out []string
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
 		if d.IsDir() {
-			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || n == "target" || n == "build" || n == "dist" || n == "venv") {
+			if p != root && repoFilesSkipDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		if d.Type().IsRegular() && !strings.HasPrefix(d.Name(), ".env") { // without git nobody can tell a committed .env from a local one
 			rel, _ := filepath.Rel(root, p)
-			keep(filepath.ToSlash(rel))
+			out = append(out, filepath.ToSlash(rel))
 		}
 		return nil
 	})
 	return out
+}
+
+func repoFilesSkipDir(n string) bool {
+	return strings.HasPrefix(n, ".") || n == "target" || n == "build" || n == "dist" || n == "venv"
 }
 
 var (
@@ -84,58 +96,99 @@ func pinnedDeps(root string, cfg *Config) []pinned {
 	var out []pinned
 	private := strings.Split(os.Getenv("GOPRIVATE"), ",")
 	for _, rel := range repoFiles(root) {
-		name := path.Base(rel)
-		lock := name == "poetry.lock" || name == "uv.lock"
-		req := strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt")
-		if (name != "go.mod" && name != "package-lock.json" && !lock && !req) || cfg.excluded(rel) {
+		kind := vulnLockKind(path.Base(rel))
+		if kind == "" || cfg.excluded(rel) {
 			continue
 		}
-		b, ok := readRegular(root, rel, 32<<20)
-		if !ok {
-			continue
-		}
-		switch {
-		case name == "go.mod":
-		lines:
-			for i, l := range strings.Split(string(b), "\n") {
-				m := goRequire.FindStringSubmatch(l)
-				if m == nil || strings.HasPrefix(strings.TrimSpace(l), "//") || strings.HasPrefix(strings.TrimSpace(l), "go ") {
-					continue
-				}
-				for _, p := range private {
-					if ok, _ := path.Match(p, m[1]); p != "" && (ok || strings.HasPrefix(m[1], strings.TrimSuffix(p, "/")+"/")) {
-						continue lines
-					}
-				}
-				out = append(out, pinned{"Go", m[1], strings.TrimSuffix(m[2], "+incompatible"), rel, i + 1})
-			}
-		case name == "package-lock.json":
-			var lf struct {
-				Packages map[string]struct {
-					Version, Resolved string
-				} `json:"packages"`
-			}
-			json.Unmarshal(b, &lf)
-			for _, k := range sortedKeys(lf.Packages) {
-				p := lf.Packages[k]
-				if i := strings.LastIndex(k, "node_modules/"); i >= 0 && p.Version != "" && strings.HasPrefix(p.Resolved, "https://registry.npmjs.org/") {
-					out = append(out, pinned{"npm", k[i+len("node_modules/"):], p.Version, rel, 0})
-				}
-			}
-		case lock:
-			for _, m := range lockPkg.FindAllStringSubmatch(string(b), -1) {
-				out = append(out, pinned{"PyPI", m[1], m[2], rel, 0})
-			}
-		default:
-			for i, l := range strings.Split(string(b), "\n") {
-				if m := pyPin.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
-					out = append(out, pinned{"PyPI", m[1], m[2], rel, i + 1})
-				}
-			}
+		if b, ok := readRegular(root, rel, 32<<20); ok {
+			out = append(out, vulnPinnedFile(kind, b, rel, private)...)
 		}
 	}
-	// Java: the artifacts the build files name, at the version written there or managed by the Spring Boot BOM.
-	// Everything else a BOM lists is not a dependency of this repository.
+	return vulnPinnedUniq(append(out, vulnPinnedJava(root, cfg)...))
+}
+
+// vulnLockKind says which kind of dependency file name is: go.mod, package-lock.json, lock (poetry, uv), req or "".
+func vulnLockKind(name string) string {
+	switch {
+	case name == "go.mod" || name == "package-lock.json":
+		return name
+	case name == "poetry.lock" || name == "uv.lock":
+		return "lock"
+	case strings.HasPrefix(name, "requirements") && strings.HasSuffix(name, ".txt"):
+		return "req"
+	}
+	return ""
+}
+
+func vulnPinnedFile(kind string, b []byte, rel string, private []string) []pinned {
+	switch kind {
+	case "go.mod":
+		return vulnPinnedGoMod(b, rel, private)
+	case "package-lock.json":
+		return vulnPinnedNpm(b, rel)
+	case "lock":
+		var out []pinned
+		for _, m := range lockPkg.FindAllStringSubmatch(string(b), -1) {
+			out = append(out, pinned{"PyPI", m[1], m[2], rel, 0})
+		}
+		return out
+	}
+	return vulnPinnedRequirements(b, rel)
+}
+
+func vulnPinnedGoMod(b []byte, rel string, private []string) []pinned {
+	var out []pinned
+	for i, l := range strings.Split(string(b), "\n") {
+		m := goRequire.FindStringSubmatch(l)
+		if m == nil || strings.HasPrefix(strings.TrimSpace(l), "//") || strings.HasPrefix(strings.TrimSpace(l), "go ") || vulnGoPrivate(private, m[1]) {
+			continue
+		}
+		out = append(out, pinned{"Go", m[1], strings.TrimSuffix(m[2], "+incompatible"), rel, i + 1})
+	}
+	return out
+}
+
+// vulnGoPrivate reports whether a module matches one of the GOPRIVATE patterns.
+func vulnGoPrivate(private []string, mod string) bool {
+	for _, p := range private {
+		if ok, _ := path.Match(p, mod); p != "" && (ok || strings.HasPrefix(mod, strings.TrimSuffix(p, "/")+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func vulnPinnedNpm(b []byte, rel string) []pinned {
+	var out []pinned
+	var lf struct {
+		Packages map[string]struct {
+			Version, Resolved string
+		} `json:"packages"`
+	}
+	json.Unmarshal(b, &lf)
+	for _, k := range sortedKeys(lf.Packages) {
+		p := lf.Packages[k]
+		if i := strings.LastIndex(k, "node_modules/"); i >= 0 && p.Version != "" && strings.HasPrefix(p.Resolved, "https://registry.npmjs.org/") {
+			out = append(out, pinned{"npm", k[i+len("node_modules/"):], p.Version, rel, 0})
+		}
+	}
+	return out
+}
+
+func vulnPinnedRequirements(b []byte, rel string) []pinned {
+	var out []pinned
+	for i, l := range strings.Split(string(b), "\n") {
+		if m := pyPin.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
+			out = append(out, pinned{"PyPI", m[1], m[2], rel, i + 1})
+		}
+	}
+	return out
+}
+
+// vulnPinnedJava: the artifacts the build files name, at the version written there or managed by the Spring Boot BOM.
+// Everything else a BOM lists is not a dependency of this repository.
+func vulnPinnedJava(root string, cfg *Config) []pinned {
+	var out []pinned
 	wanted := wantedVersions(root)
 	for _, rel := range repoFiles(root) {
 		name := path.Base(rel)
@@ -154,6 +207,11 @@ func pinnedDeps(root string, cfg *Config) []pinned {
 			}
 		}
 	}
+	return out
+}
+
+// vulnPinnedUniq keeps the first of each ecosystem, name and version.
+func vulnPinnedUniq(out []pinned) []pinned {
 	seen := map[string]bool{}
 	uniq := out[:0]
 	for _, p := range out {
@@ -200,6 +258,23 @@ func osvCall(client *http.Client, method, url string, body, into any) error {
 // vulnFindings asks osv.dev about every pinned dependency: one finding per package version and vulnerability.
 func vulnFindings(deps []pinned) ([]Finding, error) {
 	client := &http.Client{Timeout: 30 * time.Second}
+	hits, err := vulnQueryBatch(client, deps)
+	if err != nil {
+		return nil, err
+	}
+	detail, err := vulnDetails(client, hits)
+	if err != nil {
+		return nil, err
+	}
+	var out []Finding
+	for i, d := range deps {
+		out = append(out, vulnDepFindings(d, hits[i], detail)...)
+	}
+	return out, nil
+}
+
+// vulnQueryBatch asks which vulnerabilities affect each dependency, 500 per request.
+func vulnQueryBatch(client *http.Client, deps []pinned) (map[int][]string, error) {
 	hits := map[int][]string{} // index in deps -> vulnerability ids
 	for start := 0; start < len(deps); start += 500 {
 		chunk := deps[start:min(start+500, len(deps))]
@@ -228,6 +303,11 @@ func vulnFindings(deps []pinned) ([]Finding, error) {
 			}
 		}
 	}
+	return hits, nil
+}
+
+// vulnDetails fetches every vulnerability named in hits, 8 at a time.
+func vulnDetails(client *http.Client, hits map[int][]string) (map[string]*osvVuln, error) {
 	detail := map[string]*osvVuln{}
 	for _, ids := range hits {
 		for _, id := range ids {
@@ -255,52 +335,56 @@ func vulnFindings(deps []pinned) ([]Finding, error) {
 		}()
 	}
 	wg.Wait()
-	if firstErr != nil {
-		return nil, firstErr
-	}
+	return detail, firstErr
+}
+
+// vulnDepFindings reports the vulnerabilities ids of one dependency.
+func vulnDepFindings(d pinned, ids []string, detail map[string]*osvVuln) []Finding {
 	var out []Finding
-	for i, d := range deps {
-		ids := hits[i]
-		sort.Strings(ids)
-		told := map[string]bool{} // one database's entry is enough: GO-… and GHSA-… often describe the same flaw
-		for _, id := range ids {
-			v := detail[id]
-			if told[id] {
-				continue
+	sort.Strings(ids)
+	told := map[string]bool{} // one database's entry is enough: GO-… and GHSA-… often describe the same flaw
+	for _, id := range ids {
+		v := detail[id]
+		if told[id] {
+			continue
+		}
+		told[id] = true
+		name := id
+		for _, a := range v.Aliases {
+			told[a] = true
+			if strings.HasPrefix(a, "CVE-") {
+				name = id + " / " + a
 			}
-			told[id] = true
-			name := id
-			for _, a := range v.Aliases {
-				told[a] = true
-				if strings.HasPrefix(a, "CVE-") {
-					name = id + " / " + a
+		}
+		msg := fmt.Sprintf("%s %s: %s", d.name, d.version, name)
+		if v.Summary != "" {
+			msg += " " + v.Summary
+		}
+		if fixed := vulnFixedIn(d, v); fixed != "" {
+			msg += " (fixed in " + fixed + ")"
+		}
+		// names come from the repository's manifests and the summary from the network: neither may drive the terminal
+		out = append(out, Finding{Rule: "vulnerable-dependency", Severity: "warning", File: d.file, Line: d.line, Message: printable(msg), CWE: "CWE-1395"})
+	}
+	return out
+}
+
+// vulnFixedIn is the lowest fixed version above the one in use, or "".
+func vulnFixedIn(d pinned, v *osvVuln) string {
+	fixed := ""
+	for _, a := range v.Affected {
+		if a.Package.Name != d.name || a.Package.Ecosystem != d.eco {
+			continue
+		}
+		for _, r := range a.Ranges {
+			for _, e := range r.Events {
+				if e.Fixed != "" && versionLess(d.version, e.Fixed) && (fixed == "" || versionLess(e.Fixed, fixed)) {
+					fixed = e.Fixed
 				}
 			}
-			fixed := ""
-			for _, a := range v.Affected {
-				if a.Package.Name != d.name || a.Package.Ecosystem != d.eco {
-					continue
-				}
-				for _, r := range a.Ranges {
-					for _, e := range r.Events { // the lowest fixed version above the one in use
-						if e.Fixed != "" && versionLess(d.version, e.Fixed) && (fixed == "" || versionLess(e.Fixed, fixed)) {
-							fixed = e.Fixed
-						}
-					}
-				}
-			}
-			msg := fmt.Sprintf("%s %s: %s", d.name, d.version, name)
-			if v.Summary != "" {
-				msg += " " + v.Summary
-			}
-			if fixed != "" {
-				msg += " (fixed in " + fixed + ")"
-			}
-			// names come from the repository's manifests and the summary from the network: neither may drive the terminal
-			out = append(out, Finding{Rule: "vulnerable-dependency", Severity: "warning", File: d.file, Line: d.line, Message: printable(msg), CWE: "CWE-1395"})
 		}
 	}
-	return out, nil
+	return fixed
 }
 
 // addVulns runs the dependency lookup and puts its rule first in the result. A failed lookup is recorded, not hidden:

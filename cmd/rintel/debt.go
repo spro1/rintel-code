@@ -59,28 +59,52 @@ func excess(v, limit int) float64 {
 
 func technicalDebt(m *Metrics, d *DepsResult, findings []Finding, th Thresholds, dc DebtConfig) *Debt {
 	t := dc.RefactorMinutesPerLOC
-	r := &Debt{Hotspots: []DebtItem{}}
+	r := &Debt{}
 	per := map[string]*DebtItem{}
-	add := func(id, file string, line int, min float64) {
-		if min <= 0 {
-			return
-		}
-		x := per[id]
-		if x == nil {
-			x = &DebtItem{Symbol: id, File: file, Line: line}
-			per[id] = x
-		}
-		x.Minutes += int(math.Round(min))
+	methods := debtMethods(m, th, t, per)
+	classes := debtClasses(m, th, t, per)
+	loc := debtCodeLines(m)
+	cycles := debtCycles(d, loc, t)
+	fmins := debtFindings(findings, per)
+	r.Structure, r.Cycles, r.Findings = int(math.Round((methods+classes)/2)), int(math.Round(cycles)), int(math.Round(fmins))
+	r.Minutes = r.Structure + r.Cycles + r.Findings
+	r.DevMinutes = int(math.Round(float64(loc) * dc.DevMinutesPerLOC))
+	if r.DevMinutes > 0 {
+		r.Ratio = round2(float64(r.Minutes) / float64(r.DevMinutes) * 100)
 	}
-	var methods, classes float64
+	r.Grade = debtGrade(r.Ratio)
+	r.Hotspots = debtHotspots(per)
+	return r
+}
+
+// debtAdd charges min minutes to the symbol id in per.
+func debtAdd(per map[string]*DebtItem, id, file string, line int, min float64) {
+	if min <= 0 {
+		return
+	}
+	x := per[id]
+	if x == nil {
+		x = &DebtItem{Symbol: id, File: file, Line: line}
+		per[id] = x
+	}
+	x.Minutes += int(math.Round(min))
+}
+
+func debtMethods(m *Metrics, th Thresholds, t float64, per map[string]*DebtItem) float64 {
+	methods := 0.0
 	for _, x := range m.Methods {
 		if x.Test || x.Generated {
 			continue
 		}
 		risk := (excess(x.CC, th.CC) + excess(x.LOC, th.MethodLOC) + excess(x.Nesting, th.Nesting) + excess(x.Params, th.Params)) / 4
 		methods += risk * float64(x.LOC) * t
-		add(x.ID, x.File, x.Line, risk*float64(x.LOC)*t/2)
+		debtAdd(per, x.ID, x.File, x.Line, risk*float64(x.LOC)*t/2)
 	}
+	return methods
+}
+
+func debtClasses(m *Metrics, th Thresholds, t float64, per map[string]*DebtItem) float64 {
+	classes := 0.0
 	for _, c := range m.Classes {
 		if c.Test || c.Generated || c.Kind == "file" { // a Go, TS or Python file is not a class: its functions are counted as methods
 			continue
@@ -90,14 +114,24 @@ func technicalDebt(m *Metrics, d *DepsResult, findings []Finding, th Thresholds,
 			risk += godClassWeight
 		}
 		classes += risk * float64(c.LOC) * t
-		add(c.ID, c.File, c.Line, risk*float64(c.LOC)*t/2)
+		debtAdd(per, c.ID, c.File, c.Line, risk*float64(c.LOC)*t/2)
 	}
+	return classes
+}
+
+// debtCodeLines counts the production code lines.
+func debtCodeLines(m *Metrics) int {
 	loc := 0
 	for _, f := range m.Files {
 		if !f.Test && !f.Generated {
 			loc += f.Code
 		}
 	}
+	return loc
+}
+
+// debtCycles is the share of dependent package pairs that depend both ways, times the code.
+func debtCycles(d *DepsResult, loc int, t float64) float64 {
 	dep := map[[2]string]bool{}
 	for _, x := range d.Dependencies {
 		dep[[2]string{x.From, x.To}] = true
@@ -111,10 +145,14 @@ func technicalDebt(m *Metrics, d *DepsResult, findings []Finding, th Thresholds,
 			both++
 		}
 	}
-	cycles := 0.0
-	if pairs > 0 {
-		cycles = float64(both) / float64(pairs) * float64(loc) * t * cycleWeight
+	if pairs == 0 {
+		return 0
 	}
+	return float64(both) / float64(pairs) * float64(loc) * t * cycleWeight
+}
+
+// debtFindings charges every non-structural finding a fixed time by severity.
+func debtFindings(findings []Finding, per map[string]*DebtItem) float64 {
 	fmins := 0.0
 	for _, f := range findings {
 		if structuralRules[f.Rule] {
@@ -129,32 +167,35 @@ func technicalDebt(m *Metrics, d *DepsResult, findings []Finding, th Thresholds,
 		}
 		fmins += min
 		if f.Symbol != "" {
-			add(f.Symbol, f.File, f.Line, min)
+			debtAdd(per, f.Symbol, f.File, f.Line, min)
 		}
 	}
-	r.Structure, r.Cycles, r.Findings = int(math.Round((methods+classes)/2)), int(math.Round(cycles)), int(math.Round(fmins))
-	r.Minutes = r.Structure + r.Cycles + r.Findings
-	r.DevMinutes = int(math.Round(float64(loc) * dc.DevMinutesPerLOC))
-	if r.DevMinutes > 0 {
-		r.Ratio = round2(float64(r.Minutes) / float64(r.DevMinutes) * 100)
-	}
+	return fmins
+}
+
+func debtGrade(ratio float64) string {
 	for _, g := range grades {
-		if r.Ratio < g.below {
-			r.Grade = g.grade
-			break
+		if ratio < g.below {
+			return g.grade
 		}
 	}
+	return ""
+}
+
+// debtHotspots is the ten symbols with the most minutes, worst first.
+func debtHotspots(per map[string]*DebtItem) []DebtItem {
+	hs := []DebtItem{}
 	for _, x := range per {
-		r.Hotspots = append(r.Hotspots, *x)
+		hs = append(hs, *x)
 	}
-	sort.Slice(r.Hotspots, func(i, j int) bool {
-		a, b := r.Hotspots[i], r.Hotspots[j]
+	sort.Slice(hs, func(i, j int) bool {
+		a, b := hs[i], hs[j]
 		return a.Minutes > b.Minutes || a.Minutes == b.Minutes && a.Symbol < b.Symbol
 	})
-	if len(r.Hotspots) > 10 {
-		r.Hotspots = r.Hotspots[:10]
+	if len(hs) > 10 {
+		hs = hs[:10]
 	}
-	return r
+	return hs
 }
 
 // isGodClass is PMD's GodClass rule (Lanza and Marinescu): complex, using other classes' data, and incohesive.

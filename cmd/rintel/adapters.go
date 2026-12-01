@@ -58,46 +58,54 @@ func tsAdapterDir() (string, error) {
 	if fileExists(filepath.Join(dir, ".ready")) {
 		return dir, nil
 	}
-	gz, err := gzip.NewReader(bytes.NewReader(tsCompilerArchive))
-	if err != nil {
+	if err := tsUnpackCompiler(dir); err != nil {
 		return "", err
-	}
-	for tr := tar.NewReader(gz); ; {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-		target := filepath.Join(dir, filepath.FromSlash(h.Name))
-		if rel, err := filepath.Rel(dir, target); err != nil || strings.HasPrefix(rel, "..") {
-			return "", fmt.Errorf("embedded archive entry escapes its directory: %s", h.Name)
-		}
-		if h.Typeflag == tar.TypeDir {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return "", err
-			}
-			continue
-		}
-		if h.Typeflag != tar.TypeReg {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return "", err
-		}
-		b, err := io.ReadAll(tr)
-		if err != nil {
-			return "", err
-		}
-		if err := os.WriteFile(target, b, 0o644); err != nil {
-			return "", err
-		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "ts-adapter.js"), tsAdapterSrc, 0o644); err != nil {
 		return "", err
 	}
 	return dir, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
+}
+
+// tsUnpackCompiler extracts the embedded compiler archive into dir.
+func tsUnpackCompiler(dir string) error {
+	gz, err := gzip.NewReader(bytes.NewReader(tsCompilerArchive))
+	if err != nil {
+		return err
+	}
+	for tr := tar.NewReader(gz); ; {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := tsUnpackEntry(tr, h, dir); err != nil {
+			return err
+		}
+	}
+}
+
+func tsUnpackEntry(tr *tar.Reader, h *tar.Header, dir string) error {
+	target := filepath.Join(dir, filepath.FromSlash(h.Name))
+	if rel, err := filepath.Rel(dir, target); err != nil || strings.HasPrefix(rel, "..") {
+		return fmt.Errorf("embedded archive entry escapes its directory: %s", h.Name)
+	}
+	if h.Typeflag == tar.TypeDir {
+		return os.MkdirAll(target, 0o755)
+	}
+	if h.Typeflag != tar.TypeReg {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return err
+	}
+	b, err := io.ReadAll(tr)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(target, b, 0o644)
 }
 
 func pyAdapterFile() (string, error) {

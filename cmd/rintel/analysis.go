@@ -39,15 +39,28 @@ type graph struct {
 
 func (q *Q) loadGraph(scan int64) (*graph, error) {
 	g := &graph{scan: scan, nodes: map[string]*gnode{}, blind: map[*gnode]bool{}}
-	rows, err := q.db.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), COALESCE(l1,0), COALESCE(l2,0), external, COALESCE(attrs,'{}') FROM symbols WHERE scan_id=? ORDER BY id`, scan)
-	if err != nil {
+	if err := q.loadGraphNodes(g); err != nil {
 		return nil, err
 	}
+	g.linkTops()
+	if err := q.loadGraphEdges(g); err != nil {
+		return nil, err
+	}
+	g.inferRepositories()
+	return g, q.loadBlindClasses(g)
+}
+
+func (q *Q) loadGraphNodes(g *graph) error {
+	rows, err := q.db.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), COALESCE(l1,0), COALESCE(l2,0), external, COALESCE(attrs,'{}') FROM symbols WHERE scan_id=? ORDER BY id`, g.scan)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
 	for rows.Next() {
 		n := &gnode{}
 		var attrs string
 		if err := rows.Scan(&n.id, &n.typ, &n.parent, &n.file, &n.l1, &n.l2, &n.ext, &attrs); err != nil {
-			return nil, err
+			return err
 		}
 		var a symAttrs
 		json.Unmarshal([]byte(attrs), &a)
@@ -62,7 +75,11 @@ func (q *Q) loadGraph(scan int64) (*graph, error) {
 		g.nodes[n.id] = n
 		g.order = append(g.order, n)
 	}
-	rows.Close()
+	return nil
+}
+
+// linkTops sets each node's outermost class.
+func (g *graph) linkTops() {
 	for _, n := range g.order {
 		if n.ext {
 			continue
@@ -73,10 +90,14 @@ func (q *Q) loadGraph(scan int64) (*graph, error) {
 			}
 		}
 	}
-	rows, err = q.db.Query(`SELECT src, dst, relation, evidence_level FROM dependencies WHERE scan_id=? ORDER BY src, dst, relation`, scan)
+}
+
+func (q *Q) loadGraphEdges(g *graph) error {
+	rows, err := q.db.Query(`SELECT src, dst, relation, evidence_level FROM dependencies WHERE scan_id=? ORDER BY src, dst, relation`, g.scan)
 	if err != nil {
-		return nil, err
+		return err
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var s, d, rel, ev string
 		rows.Scan(&s, &d, &rel, &ev)
@@ -86,8 +107,12 @@ func (q *Q) loadGraph(scan int64) (*graph, error) {
 			a.out, b.in = append(a.out, e), append(b.in, e)
 		}
 	}
-	rows.Close()
-	for _, n := range g.order { // Spring Data style repositories carry no stereotype
+	return nil
+}
+
+// inferRepositories marks Spring Data style repositories, which carry no stereotype.
+func (g *graph) inferRepositories() {
+	for _, n := range g.order {
 		if n.typ == "class" && n.role == "" && n.kind == "interface" {
 			for _, e := range n.out {
 				if e.rel == "extends" && strings.HasSuffix(e.dst.id, "Repository") {
@@ -96,9 +121,12 @@ func (q *Q) loadGraph(scan int64) (*graph, error) {
 			}
 		}
 	}
-	rows, err = q.db.Query(`SELECT DISTINCT src FROM unresolved_refs WHERE scan_id=? AND reason='missing-type'`, scan)
+}
+
+func (q *Q) loadBlindClasses(g *graph) error {
+	rows, err := q.db.Query(`SELECT DISTINCT src FROM unresolved_refs WHERE scan_id=? AND reason='missing-type'`, g.scan)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -108,7 +136,7 @@ func (q *Q) loadGraph(scan int64) (*graph, error) {
 			g.blind[n.top] = true
 		}
 	}
-	return g, rows.Err()
+	return rows.Err()
 }
 
 // pkgName is the package a class belongs to: the Java or Go package, or the directory for file-based languages.
@@ -160,18 +188,28 @@ type classGraph struct {
 func (g *graph) classDeps(tests bool) *classGraph {
 	cg := &classGraph{dep: map[[2]*gnode]int{}}
 	for _, n := range g.order {
-		if !n.ext && n.typ == "class" && n.top == n && (tests || !(n.test || n.gen)) {
+		if !n.ext && n.typ == "class" && n.top == n && n.counted(tests) {
 			cg.classes = append(cg.classes, n)
 		}
 	}
 	for _, e := range g.edges {
-		a, b := e.src.top, e.dst.top
-		if e.rel == "overrides" || a == nil || b == nil || a == b || (!tests && (a.test || b.test || a.gen || b.gen)) {
-			continue
+		if e.classDep(tests) {
+			cg.dep[[2]*gnode{e.src.top, e.dst.top}]++
 		}
-		cg.dep[[2]*gnode{a, b}]++
 	}
 	return cg
+}
+
+// counted tells whether a class takes part in the dependency graph: test and generated code only when tests are asked for.
+func (n *gnode) counted(tests bool) bool { return tests || !(n.test || n.gen) }
+
+// classDep tells whether the edge is a dependency between two different counted top-level classes.
+func (e *gedge) classDep(tests bool) bool {
+	a, b := e.src.top, e.dst.top
+	if e.rel == "overrides" || a == nil || b == nil || a == b {
+		return false
+	}
+	return a.counted(tests) && b.counted(tests)
 }
 
 // cycles returns the strongly connected components with more than one member (Tarjan), each sorted, largest first.
@@ -200,18 +238,7 @@ func cycles[T comparable](nodes []T, edges [][2]T, name func(T) string) [][]stri
 			}
 		}
 		if low[v] == index[v] {
-			var comp []string
-			for {
-				w := stack[len(stack)-1]
-				stack = stack[:len(stack)-1]
-				on[w] = false
-				comp = append(comp, name(w))
-				if w == v {
-					break
-				}
-			}
-			if len(comp) > 1 {
-				sort.Strings(comp)
+			if comp := popComponent(&stack, on, v, name); len(comp) > 1 {
 				out = append(out, comp)
 			}
 		}
@@ -221,13 +248,34 @@ func cycles[T comparable](nodes []T, edges [][2]T, name func(T) string) [][]stri
 			visit(v)
 		}
 	}
+	sortCycles(out)
+	return out
+}
+
+// popComponent pops the strongly connected component rooted at v off the Tarjan stack, names sorted.
+func popComponent[T comparable](stack *[]T, on map[T]bool, v T, name func(T) string) []string {
+	var comp []string
+	for {
+		w := (*stack)[len(*stack)-1]
+		*stack = (*stack)[:len(*stack)-1]
+		on[w] = false
+		comp = append(comp, name(w))
+		if w == v {
+			break
+		}
+	}
+	sort.Strings(comp)
+	return comp
+}
+
+// sortCycles orders cycles largest first, then by name.
+func sortCycles(out [][]string) {
 	sort.SliceStable(out, func(i, j int) bool {
 		if len(out[i]) != len(out[j]) {
 			return len(out[i]) > len(out[j])
 		}
 		return out[i][0] < out[j][0]
 	})
-	return out
 }
 
 func (g *graph) deps(tests, detail bool) *DepsResult {
@@ -270,6 +318,12 @@ func (g *graph) deps(tests, detail bool) *DepsResult {
 	if c := cycles(cg.classes, cedges, func(n *gnode) string { return n.id }); c != nil {
 		r.ClassCycles = c
 	}
+	r.addPackageDeps(pd, pedges)
+	return r
+}
+
+// addPackageDeps appends the package dependencies in pedges order, marked when both ends share a package cycle.
+func (r *DepsResult) addPackageDeps(pd map[[2]string]*PackageDep, pedges [][2]string) {
 	comp := map[string]int{}
 	for i, c := range r.PackageCycles {
 		for _, p := range c {
@@ -287,7 +341,6 @@ func (g *graph) deps(tests, detail bool) *DepsResult {
 		})
 		r.Dependencies = append(r.Dependencies, *d)
 	}
-	return r
 }
 
 func (q *Q) Deps(tests, detail bool) (*DepsResult, error) {
@@ -427,83 +480,123 @@ func (q *Q) Checks() (*CheckResult, error) {
 		return nil, err
 	}
 	r := &CheckResult{Scan: si, Rules: []RuleSummary{}, Findings: []Finding{}, Disabled: cfg.Disable}
-	by := map[string][]Finding{}
-	add := func(rule, symbol, file string, line int, value, threshold float64, msg string) {
-		sev := "warning"
-		if noteRules[rule] {
-			sev = "note"
-		}
-		by[rule] = append(by[rule], Finding{Rule: rule, Severity: sev, Symbol: symbol, File: file, Line: line, Message: msg, Value: value, Threshold: threshold})
+	by := findings{}
+	by.methodMetrics(m.Methods, th)
+	by.classMetrics(m.Classes, th)
+	d := g.deps(false, false)
+	by.cycles(g, d)
+	by.layerRules(g)
+	by.unusedCode(g)
+	cwe := ruleCWE()
+	if err := q.securityChecks(by, g, si.ID, cfg, cwe); err != nil {
+		return nil, err
 	}
+	r.summarize(by, cfg, cwe)
+	r.Debt = technicalDebt(m, d, r.Findings, th, cfg.Debt)
+	return r, nil
+}
 
-	for _, x := range m.Methods {
+// findings collects the findings of Checks by rule.
+type findings map[string][]Finding
+
+// add files f under its rule; rules that only mark a place to review give notes.
+func (by findings) add(f Finding) {
+	f.Severity = "warning"
+	if noteRules[f.Rule] {
+		f.Severity = "note"
+	}
+	by[f.Rule] = append(by[f.Rule], f)
+}
+
+// at records a finding on a graph node that has no measured value.
+func (by findings) at(rule string, n *gnode, msg string) {
+	by.add(Finding{Rule: rule, Symbol: n.id, File: n.file, Line: n.l1, Message: msg})
+}
+
+func (by findings) methodMetrics(ms []MethodMetric, th Thresholds) {
+	for _, x := range ms {
 		if x.Test || x.Generated {
 			continue
 		}
 		name := short(x.ID)
-		if x.CC > th.CC {
-			add("complex-method", x.ID, x.File, x.Line, float64(x.CC), float64(th.CC), fmt.Sprintf("%s has cyclomatic complexity %d (limit %d)", name, x.CC, th.CC))
+		over := func(rule string, v, limit int, format string) {
+			if v > limit {
+				by.add(Finding{Rule: rule, Symbol: x.ID, File: x.File, Line: x.Line, Value: float64(v), Threshold: float64(limit), Message: fmt.Sprintf(format, name, v, limit)})
+			}
 		}
-		if x.LOC > th.MethodLOC {
-			add("long-method", x.ID, x.File, x.Line, float64(x.LOC), float64(th.MethodLOC), fmt.Sprintf("%s is %d lines long (limit %d)", name, x.LOC, th.MethodLOC))
-		}
-		if x.Nesting > th.Nesting {
-			add("deep-nesting", x.ID, x.File, x.Line, float64(x.Nesting), float64(th.Nesting), fmt.Sprintf("%s nests control flow %d deep (limit %d)", name, x.Nesting, th.Nesting))
-		}
-		if x.Params > th.Params {
-			add("many-parameters", x.ID, x.File, x.Line, float64(x.Params), float64(th.Params), fmt.Sprintf("%s takes %d parameters (limit %d)", name, x.Params, th.Params))
-		}
+		over("complex-method", x.CC, th.CC, "%s has cyclomatic complexity %d (limit %d)")
+		over("long-method", x.LOC, th.MethodLOC, "%s is %d lines long (limit %d)")
+		over("deep-nesting", x.Nesting, th.Nesting, "%s nests control flow %d deep (limit %d)")
+		over("many-parameters", x.Params, th.Params, "%s takes %d parameters (limit %d)")
 	}
-	for _, c := range m.Classes {
+}
+
+func (by findings) classMetrics(cs []ClassMetric, th Thresholds) {
+	for _, c := range cs {
 		if c.Test || c.Generated {
 			continue
 		}
 		name := short(c.ID)
+		f := Finding{Symbol: c.ID, File: c.File, Line: c.Line}
+		add := func(rule string, value, threshold float64, msg string) {
+			f.Rule, f.Value, f.Threshold, f.Message = rule, value, threshold, msg
+			by.add(f)
+		}
 		if c.WMC > th.WMC || c.LOC > th.ClassLOC {
-			add("large-class", c.ID, c.File, c.Line, float64(c.WMC), float64(th.WMC), fmt.Sprintf("%s has complexity sum %d and %d lines (limits %d and %d)", name, c.WMC, c.LOC, th.WMC, th.ClassLOC))
+			add("large-class", float64(c.WMC), float64(th.WMC), fmt.Sprintf("%s has complexity sum %d and %d lines (limits %d and %d)", name, c.WMC, c.LOC, th.WMC, th.ClassLOC))
 		}
 		if isGodClass(c) {
-			add("god-class", c.ID, c.File, c.Line, float64(c.WMC), 47, fmt.Sprintf("%s has complexity sum %d, uses %d fields of other classes and %.0f%% of its method pairs share a field (limits 47, 5, 33%%)", name, c.WMC, c.ATFD, c.TCC*100))
+			add("god-class", float64(c.WMC), 47, fmt.Sprintf("%s has complexity sum %d, uses %d fields of other classes and %.0f%% of its method pairs share a field (limits 47, 5, 33%%)", name, c.WMC, c.ATFD, c.TCC*100))
 		}
 		if c.CBO > th.CBO {
-			add("high-coupling", c.ID, c.File, c.Line, float64(c.CBO), float64(th.CBO), fmt.Sprintf("%s is coupled to %d classes (limit %d)", name, c.CBO, th.CBO))
+			add("high-coupling", float64(c.CBO), float64(th.CBO), fmt.Sprintf("%s is coupled to %d classes (limit %d)", name, c.CBO, th.CBO))
 		}
 		if c.LCOM > th.LCOM {
-			add("low-cohesion", c.ID, c.File, c.Line, float64(c.LCOM), float64(th.LCOM), fmt.Sprintf("%s falls into %d groups of methods that share nothing", name, c.LCOM))
+			add("low-cohesion", float64(c.LCOM), float64(th.LCOM), fmt.Sprintf("%s falls into %d groups of methods that share nothing", name, c.LCOM))
 		}
 	}
+}
 
-	d := g.deps(false, false)
-	shorts := func(ids []string, f func(string) string) string {
-		var out []string
-		for i, id := range ids {
-			if i == 6 {
-				out = append(out, fmt.Sprintf("+%d more", len(ids)-6))
-				break
-			}
-			out = append(out, f(id))
+// cycleText names the members of a cycle, at most six of them.
+func cycleText(ids []string, f func(string) string) string {
+	var out []string
+	for i, id := range ids {
+		if i == 6 {
+			out = append(out, fmt.Sprintf("+%d more", len(ids)-6))
+			break
 		}
-		return strings.Join(out, " ⇄ ")
+		out = append(out, f(id))
 	}
+	return strings.Join(out, " ⇄ ")
+}
+
+func (by findings) cycles(g *graph, d *DepsResult) {
 	for _, c := range d.PackageCycles {
-		add("package-cycle", "", "", 0, float64(len(c)), 0, "packages depend on each other in a loop: "+shorts(c, func(s string) string { return s }))
+		by.add(Finding{Rule: "package-cycle", Value: float64(len(c)), Message: "packages depend on each other in a loop: " + cycleText(c, func(s string) string { return s })})
 	}
 	for _, c := range d.ClassCycles {
 		n := g.nodes[c[0]]
-		add("class-cycle", c[0], n.file, n.l1, float64(len(c)), 0, "classes reference each other in a loop: "+shorts(c, short))
+		by.add(Finding{Rule: "class-cycle", Symbol: c[0], File: n.file, Line: n.l1, Value: float64(len(c)), Message: "classes reference each other in a loop: " + cycleText(c, short)})
 	}
+}
 
-	cg := g.classDeps(false)
-	hasService := false
-	for _, c := range cg.classes {
-		hasService = hasService || c.role == "service"
-	}
+// sortedPairs lists the dependent class pairs in a stable order.
+func sortedPairs(cg *classGraph) [][2]*gnode {
 	var pairs [][2]*gnode
 	for k := range cg.dep {
 		pairs = append(pairs, k)
 	}
 	sort.Slice(pairs, func(i, j int) bool { return pairs[i][0].id+pairs[i][1].id < pairs[j][0].id+pairs[j][1].id })
-	for _, k := range pairs {
+	return pairs
+}
+
+func (by findings) layerRules(g *graph) {
+	cg := g.classDeps(false)
+	hasService := false
+	for _, c := range cg.classes {
+		hasService = hasService || c.role == "service"
+	}
+	for _, k := range sortedPairs(cg) {
 		a, b := k[0], k[1]
 		la, oka := layers[a.role]
 		lb, okb := layers[b.role]
@@ -511,69 +604,102 @@ func (q *Q) Checks() (*CheckResult, error) {
 			continue
 		}
 		if la > lb {
-			add("layer-violation", a.id, a.file, a.l1, 0, 0, fmt.Sprintf("%s (%s) depends on %s (%s)", short(a.id), a.role, short(b.id), b.role))
+			by.at("layer-violation", a, fmt.Sprintf("%s (%s) depends on %s (%s)", short(a.id), a.role, short(b.id), b.role))
 		} else if a.role == "controller" && b.role == "repository" && hasService {
-			add("layer-skip", a.id, a.file, a.l1, 0, 0, fmt.Sprintf("%s uses %s directly although the repository has a service layer", short(a.id), short(b.id)))
+			by.at("layer-skip", a, fmt.Sprintf("%s uses %s directly although the repository has a service layer", short(a.id), short(b.id)))
 		}
 	}
+}
 
-	touched := map[*gnode]bool{} // classes some test references, directly or through a member
+// testTouched returns the classes some test references, directly or through a member.
+func testTouched(g *graph) map[*gnode]bool {
+	touched := map[*gnode]bool{}
 	for _, e := range g.edges {
 		if e.src.test && e.dst.top != nil {
 			touched[e.dst.top] = true
 		}
 	}
+	return touched
+}
+
+// ownCode tells whether n is hand-written production code inside a class or file.
+func ownCode(n *gnode) bool {
+	return !n.ext && !n.test && !n.gen && n.top != nil
+}
+
+func (by findings) unusedCode(g *graph) {
+	touched := testTouched(g)
 	for _, n := range g.order {
-		if n.ext || n.test || n.gen || n.top == nil {
+		if !ownCode(n) {
 			continue
 		}
 		switch {
 		case n.typ == "method":
-			name := memberName(n.id)
-			if n.synthetic != "" || n.annotated || n.abstract || g.blind[n.top] || strings.HasPrefix(n.top.kind, "annotation") || accessorName.MatchString(name) ||
-				name == "main" || name == "init" || name == "default" || strings.HasPrefix(name, "__") {
-				continue
-			}
-			// Go: an exported name is the package's API, meant for callers this repository may not contain. Like the Go
-			// tools, only unexported declarations are reported as unused.
-			if strings.HasPrefix(n.id, "go:") && n.public {
-				continue
-			}
-			prod, test, overrides := 0, 0, false
-			for _, e := range n.in {
-				if e.src == n {
-					continue
-				}
-				if e.src.test {
-					test++
-				} else {
-					prod++
-				}
-			}
-			for _, e := range n.out {
-				overrides = overrides || e.rel == "overrides"
-			}
-			if prod > 0 || overrides {
-				continue
-			}
-			if test > 0 {
-				add("test-only-code", n.id, n.file, n.l1, 0, 0, short(n.id)+" is only referenced from tests")
-			} else {
-				add("unreferenced-method", n.id, n.file, n.l1, 0, 0, short(n.id)+" is not referenced anywhere analysis can see")
-			}
+			by.unusedMethod(g, n)
 		case n.typ == "class" && n.top == n && !strings.HasPrefix(n.kind, "annotation"):
 			if !touched[n] {
-				add("untested-class", n.id, n.file, n.l1, 0, 0, short(n.id)+" is not referenced by any test")
+				by.at("untested-class", n, short(n.id)+" is not referenced by any test")
 			}
 		}
 	}
+}
 
+// implicitlyCalled tells whether a method name is called by convention (accessors, entry points, dunder methods).
+func implicitlyCalled(name string) bool {
+	return accessorName.MatchString(name) || name == "main" || name == "init" || name == "default" || strings.HasPrefix(name, "__")
+}
+
+// unusedCandidate tells whether method n may be reported as unused at all.
+func unusedCandidate(g *graph, n *gnode) bool {
+	if n.synthetic != "" || n.annotated || n.abstract || g.blind[n.top] || strings.HasPrefix(n.top.kind, "annotation") || implicitlyCalled(memberName(n.id)) {
+		return false
+	}
+	// Go: an exported name is the package's API, meant for callers this repository may not contain. Like the Go
+	// tools, only unexported declarations are reported as unused.
+	return !strings.HasPrefix(n.id, "go:") || !n.public
+}
+
+func (by findings) unusedMethod(g *graph, n *gnode) {
+	if !unusedCandidate(g, n) {
+		return
+	}
+	prod, test, overrides := 0, 0, false
+	for _, e := range n.in {
+		if e.src == n {
+			continue
+		}
+		if e.src.test {
+			test++
+		} else {
+			prod++
+		}
+	}
+	for _, e := range n.out {
+		overrides = overrides || e.rel == "overrides"
+	}
+	if prod > 0 || overrides {
+		return
+	}
+	if test > 0 {
+		by.at("test-only-code", n, short(n.id)+" is only referenced from tests")
+	} else {
+		by.at("unreferenced-method", n, short(n.id)+" is not referenced anywhere analysis can see")
+	}
+}
+
+// ruleCWE maps each security rule to its CWE id.
+func ruleCWE() map[string]string {
 	cwe := map[string]string{}
 	for _, sr := range securityRules {
 		cwe[sr.id] = sr.cwe
 	}
+	return cwe
+}
+
+// indexedPaths lists the files of the scan.
+func (q *Q) indexedPaths(scan int64) ([]string, error) {
 	var paths []string
-	rows, err := q.db.Query(`SELECT path FROM files WHERE scan_id=? ORDER BY path`, si.ID)
+	rows, err := q.db.Query(`SELECT path FROM files WHERE scan_id=? ORDER BY path`, scan)
 	if err != nil {
 		return nil, err
 	}
@@ -583,40 +709,60 @@ func (q *Q) Checks() (*CheckResult, error) {
 		paths = append(paths, p)
 	}
 	rows.Close()
-	inFile := map[string][]*gnode{}
-	for _, n := range g.order {
-		if !n.ext && n.l1 > 0 && n.typ != "file" {
-			inFile[n.file] = append(inFile[n.file], n)
-		}
+	return paths, nil
+}
+
+func (q *Q) securityChecks(by findings, g *graph, scan int64, cfg *Config, cwe map[string]string) error {
+	paths, err := q.indexedPaths(scan)
+	if err != nil {
+		return err
 	}
+	inFile := nodesByFile(g)
 	for _, rel := range repoFiles(q.root) { // settings files are not in the index, and leak secrets more often than code does
 		if secLang(rel) == "conf" && !cfg.excluded(rel) {
 			paths = append(paths, rel)
 		}
 	}
 	for _, f := range securityFindings(q.root, paths) {
-		var in *gnode // the innermost symbol around the line, so the finding can be followed to its callers
-		for _, n := range inFile[f.File] {
-			if n.l1 <= f.Line && f.Line <= n.l2 && (in == nil || n.l2-n.l1 <= in.l2-in.l1) {
-				in = n
-			}
-		}
-		if in != nil {
+		if in := innermost(inFile[f.File], f.Line); in != nil {
 			f.Symbol = in.id
 			f.Message = short(in.id) + ": " + f.Message
 		}
 		f.CWE = cwe[f.Rule]
-		f.Severity = "warning"
-		if noteRules[f.Rule] {
-			f.Severity = "note"
-		}
-		by[f.Rule] = append(by[f.Rule], f)
+		by.add(f)
 	}
+	return nil
+}
 
+// nodesByFile groups the repository's symbols that have a line range by file.
+func nodesByFile(g *graph) map[string][]*gnode {
+	inFile := map[string][]*gnode{}
+	for _, n := range g.order {
+		if !n.ext && n.l1 > 0 && n.typ != "file" {
+			inFile[n.file] = append(inFile[n.file], n)
+		}
+	}
+	return inFile
+}
+
+// innermost returns the smallest symbol around the line, so a finding can be followed to its callers.
+func innermost(ns []*gnode, line int) *gnode {
+	var in *gnode
+	for _, n := range ns {
+		if n.l1 <= line && line <= n.l2 && (in == nil || n.l2-n.l1 <= in.l2-in.l1) {
+			in = n
+		}
+	}
+	return in
+}
+
+// summarize lists the enabled rules in ruleOrder with their findings, worst first.
+func (r *CheckResult) summarize(by findings, cfg *Config, cwe map[string]string) {
 	off := map[string]bool{}
 	for _, id := range cfg.Disable {
 		off[id] = true
 	}
+	th := cfg.Thresholds
 	limit := map[string]float64{"complex-method": float64(th.CC), "long-method": float64(th.MethodLOC), "deep-nesting": float64(th.Nesting), "many-parameters": float64(th.Params),
 		"large-class": float64(th.WMC), "high-coupling": float64(th.CBO), "low-cohesion": float64(th.LCOM)}
 	for _, id := range ruleOrder {
@@ -639,6 +785,4 @@ func (q *Q) Checks() (*CheckResult, error) {
 		r.Rules = append(r.Rules, RuleSummary{ID: id, Severity: sev, Title: ruleTitles[id], Category: cat, Domain: ruleDomain[id], CWE: cwe[id], Fix: ruleFix[id][0], Count: len(fs), Threshold: limit[id]})
 		r.Findings = append(r.Findings, fs...)
 	}
-	r.Debt = technicalDebt(m, d, r.Findings, th, cfg.Debt)
-	return r, nil
 }

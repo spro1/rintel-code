@@ -27,29 +27,43 @@ const maxJarsPerPackage = 8
 func classpath(root string) (jars []string, key string) {
 	seen := map[string]bool{}
 	for _, file := range []string{filepath.Join(root, ".ri", "classpath"), filepath.Join(root, ".ri", "cache", "classpath.auto")} {
-		b, _ := os.ReadFile(file)
-		var found []string
-		for _, line := range strings.FieldsFunc(string(b), func(r rune) bool { return r == '\n' || r == os.PathListSeparator }) {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			if strings.HasPrefix(line, "~/") {
-				home, _ := os.UserHomeDir()
-				line = filepath.Join(home, line[2:])
-			}
-			filepath.WalkDir(line, func(p string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jar") && !seen[p] {
-					seen[p] = true
-					found = append(found, p)
-				}
-				return nil
-			})
-		}
-		sort.Strings(found)
-		jars = append(jars, found...)
+		jars = append(jars, classpathFileJars(file, seen)...)
 	}
 	return jars, hashOf([]byte(strings.Join(jars, "\n")))[:12]
+}
+
+// classpathFileJars lists, sorted, the jars one classpath file names that are not in seen yet.
+func classpathFileJars(file string, seen map[string]bool) []string {
+	b, _ := os.ReadFile(file)
+	var found []string
+	for _, line := range strings.FieldsFunc(string(b), func(r rune) bool { return r == '\n' || r == os.PathListSeparator }) {
+		line = classpathEntry(line)
+		if line == "" {
+			continue
+		}
+		filepath.WalkDir(line, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jar") && !seen[p] {
+				seen[p] = true
+				found = append(found, p)
+			}
+			return nil
+		})
+	}
+	sort.Strings(found)
+	return found
+}
+
+// classpathEntry is the path a classpath line names, with ~/ expanded, or "" for a blank line or a comment.
+func classpathEntry(line string) string {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if strings.HasPrefix(line, "~/") {
+		home, _ := os.UserHomeDir()
+		line = filepath.Join(home, line[2:])
+	}
+	return line
 }
 
 // extendClasspath appends cached jars that provide the missing packages to .ri/cache/classpath.auto.
@@ -57,44 +71,15 @@ func extendClasspath(root string, have, missing []string) (bool, error) {
 	if len(missing) == 0 {
 		return false, nil
 	}
-	idx, fresh, err := loadJarIndex(false)
+	idx, err := classpathJarIndex(missing)
 	if err != nil {
 		return false, err
 	}
-	for _, pkg := range missing {
-		if _, ok := idx[pkg]; !ok && !fresh { // maybe the project was built since the index was made
-			if idx, _, err = loadJarIndex(true); err != nil {
-				return false, err
-			}
-			break
-		}
-	}
-	seen := map[string]bool{}
-	for _, j := range have {
-		seen[j] = true
-	}
+	seen, artifacts := classpathHave(have)
 	wanted := wantedVersions(root)
-	artifacts := map[string]bool{} // one version of a library at a time: two would shadow each other class by class
-	for _, j := range have {
-		if key, _ := jarCoord(j); key != "" {
-			artifacts[key] = true
-		}
-	}
 	var add []string
 	for _, pkg := range missing {
-		// per artifact: the version the build declares if it is cached, else the newest one that has the package
-		best := map[string]string{}
-		for _, j := range idx[pkg] {
-			key, v := jarCoord(j)
-			if artifacts[key] {
-				continue
-			}
-			want := wantedVersion(wanted, key)
-			_, cur := jarCoord(best[key])
-			if best[key] == "" || v == want || (cur != want && versionLess(cur, v)) {
-				best[key] = j
-			}
-		}
+		best := classpathBestJars(idx[pkg], wanted, artifacts)
 		for i, key := range sortedKeys(best) {
 			if i == maxJarsPerPackage { // usually shaded copies of a popular library
 				break
@@ -108,6 +93,56 @@ func extendClasspath(root string, have, missing []string) (bool, error) {
 	if len(add) == 0 {
 		return false, nil
 	}
+	return classpathAppendAuto(root, wanted, add)
+}
+
+// classpathHave indexes the jars already on the classpath and their artifacts.
+func classpathHave(have []string) (seen, artifacts map[string]bool) {
+	seen, artifacts = map[string]bool{}, map[string]bool{} // one version of a library at a time: two would shadow each other class by class
+	for _, j := range have {
+		seen[j] = true
+		if key, _ := jarCoord(j); key != "" {
+			artifacts[key] = true
+		}
+	}
+	return seen, artifacts
+}
+
+// classpathJarIndex loads the jar index, rebuilt when a missing package is not in it and it was not just made.
+func classpathJarIndex(missing []string) (map[string][]string, error) {
+	idx, fresh, err := loadJarIndex(false)
+	if err != nil {
+		return nil, err
+	}
+	for _, pkg := range missing {
+		if _, ok := idx[pkg]; !ok && !fresh { // maybe the project was built since the index was made
+			idx, _, err = loadJarIndex(true)
+			return idx, err
+		}
+	}
+	return idx, nil
+}
+
+// classpathBestJars picks per artifact the version the build declares if it is cached, else the newest one that has
+// the package; artifacts already on the classpath are skipped.
+func classpathBestJars(jars []string, wanted map[string]string, artifacts map[string]bool) map[string]string {
+	best := map[string]string{}
+	for _, j := range jars {
+		key, v := jarCoord(j)
+		if artifacts[key] {
+			continue
+		}
+		want := wantedVersion(wanted, key)
+		_, cur := jarCoord(best[key])
+		if best[key] == "" || v == want || (cur != want && versionLess(cur, v)) {
+			best[key] = j
+		}
+	}
+	return best
+}
+
+// classpathAppendAuto appends jars to classpath.auto, starting a new file with its header.
+func classpathAppendAuto(root string, wanted map[string]string, add []string) (bool, error) {
 	file := filepath.Join(root, ".ri", "cache", "classpath.auto")
 	if _, err := os.Stat(file); err != nil {
 		add = append([]string{autoHeader(wanted)}, add...)
@@ -211,108 +246,158 @@ var (
 // report into .ri/classpath when a project needs exact versions.
 func wantedVersions(root string) map[string]string {
 	wanted := map[string]string{}
-	var files []string
-	vars := map[string]string{} // Gradle variables holding versions: ext, def/val, gradle.properties
+	files, vars := gradleMavenFiles(root)
+	boot := ""
+	for _, f := range files {
+		if v := buildFileVersions(wanted, vars, f); boot == "" {
+			boot = v
+		}
+	}
+	if v := catalogVersions(wanted, root); boot == "" {
+		boot = v
+	}
+	if boot != "" {
+		bootManaged(wanted, boot)
+	}
+	return wanted
+}
+
+// gradleMavenFiles lists the Gradle and Maven build files under root and collects the Gradle variables holding versions:
+// ext, def/val, gradle.properties.
+func gradleMavenFiles(root string) (files []string, vars map[string]string) {
+	vars = map[string]string{}
 	walk(root, func(rel string, info fs.FileInfo) error {
 		switch name := filepath.Base(rel); name {
 		case "build.gradle", "build.gradle.kts", "pom.xml":
 			files = append(files, filepath.Join(root, rel))
 		case "gradle.properties":
 			b, _ := os.ReadFile(filepath.Join(root, rel))
-			for _, m := range gradleVar.FindAllStringSubmatch(string(b), -1) {
-				vars[m[1]+m[3]] = m[2] + m[4]
-			}
+			addGradleVars(vars, string(b))
 		}
 		return nil
 	})
 	if b, err := os.ReadFile(filepath.Join(root, "gradle.properties")); err == nil { // not a build file to the scanner, so read here
-		for _, m := range gradleVar.FindAllStringSubmatch(string(b), -1) {
-			vars[m[1]+m[3]] = m[2] + m[4]
-		}
+		addGradleVars(vars, string(b))
 	}
 	for _, f := range files {
 		if !strings.HasSuffix(f, "pom.xml") {
 			b, _ := os.ReadFile(f)
-			for _, m := range gradleVar.FindAllStringSubmatch(string(b), -1) {
-				vars[m[1]+m[3]] = m[2] + m[4]
-			}
+			addGradleVars(vars, string(b))
 		}
 	}
-	boot := ""
-	declare := func(group, artifact, v string) {
-		if v == "" || strings.Contains(v, "$") {
-			return
-		}
-		wanted[group+":"+artifact] = v
-		if strings.HasSuffix(artifact, "-bom") || strings.HasSuffix(artifact, "-dependencies") { // a BOM: its group moves together
-			wanted[group+":*"] = v
+	return files, vars
+}
+
+func addGradleVars(vars map[string]string, text string) {
+	for _, m := range gradleVar.FindAllStringSubmatch(text, -1) {
+		vars[m[1]+m[3]] = m[2] + m[4]
+	}
+}
+
+// declareVersion records a version written in the build; unresolved placeholders are skipped.
+func declareVersion(wanted map[string]string, group, artifact, v string) {
+	if v == "" || strings.Contains(v, "$") {
+		return
+	}
+	wanted[group+":"+artifact] = v
+	if strings.HasSuffix(artifact, "-bom") || strings.HasSuffix(artifact, "-dependencies") { // a BOM: its group moves together
+		wanted[group+":*"] = v
+	}
+}
+
+// buildFileVersions declares the coordinates written in one build file and returns the Spring Boot version it names, if any.
+func buildFileVersions(wanted, vars map[string]string, f string) (boot string) {
+	b, _ := os.ReadFile(f)
+	text := string(b)
+	if m := bootPlugin.FindStringSubmatch(text); m != nil {
+		boot = strings.TrimSpace(m[1] + m[2] + m[3])
+	}
+	for _, m := range gradleCoord.FindAllStringSubmatch(text, -1) {
+		declareVersion(wanted, m[1], m[2], m[3])
+	}
+	for _, m := range gradleVarCoord.FindAllStringSubmatch(text, -1) { // "group:artifact:$jacksonVersion"
+		declareVersion(wanted, m[1], m[2], vars[m[3]])
+	}
+	if strings.HasSuffix(f, "pom.xml") {
+		props := pomProps(text, "")
+		for _, m := range pomDep.FindAllStringSubmatch(text, -1) {
+			declareVersion(wanted, m[1], m[2], pomVersion(m[3], props))
 		}
 	}
-	for _, f := range files {
-		b, _ := os.ReadFile(f)
-		text := string(b)
-		if m := bootPlugin.FindStringSubmatch(text); m != nil && boot == "" {
-			boot = strings.TrimSpace(m[1] + m[2] + m[3])
-		}
-		for _, m := range gradleCoord.FindAllStringSubmatch(text, -1) {
-			declare(m[1], m[2], m[3])
-		}
-		for _, m := range gradleVarCoord.FindAllStringSubmatch(text, -1) { // "group:artifact:$jacksonVersion"
-			declare(m[1], m[2], vars[m[3]])
-		}
-		if strings.HasSuffix(f, "pom.xml") {
-			props := map[string]string{}
-			for _, m := range pomProp.FindAllStringSubmatch(text, -1) {
-				if m[1] == m[3] {
-					props[m[1]] = m[2]
-				}
-			}
-			for _, m := range pomDep.FindAllStringSubmatch(text, -1) {
-				v := m[3]
-				if strings.HasPrefix(v, "${") {
-					v = props[strings.Trim(v, "${}")]
-				}
-				declare(m[1], m[2], v)
-			}
+	return boot
+}
+
+// pomProps reads a pom's <name>value</name> properties whose name ends in suffix.
+func pomProps(text, suffix string) map[string]string {
+	props := map[string]string{}
+	for _, m := range pomProp.FindAllStringSubmatch(text, -1) {
+		if m[1] == m[3] && strings.HasSuffix(m[1], suffix) {
+			props[m[1]] = m[2]
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(root, "gradle", "libs.versions.toml")); err == nil {
-		text := string(b)
-		refs := map[string]string{}
-		if i := strings.Index(text, "[versions]"); i >= 0 {
-			section := text[i+len("[versions]"):]
-			if j := strings.Index(section, "\n["); j >= 0 {
-				section = section[:j]
-			}
-			for _, m := range tomlVersion.FindAllStringSubmatch(section, -1) {
-				refs[m[1]] = m[2]
-			}
+	return props
+}
+
+// pomVersion resolves a ${property} version against props.
+func pomVersion(v string, props map[string]string) string {
+	if strings.HasPrefix(v, "${") {
+		return props[strings.Trim(v, "${}")]
+	}
+	return v
+}
+
+// catalogVersions declares the libraries of gradle/libs.versions.toml and returns the Spring Boot plugin version it names, if any.
+func catalogVersions(wanted map[string]string, root string) (boot string) {
+	b, err := os.ReadFile(filepath.Join(root, "gradle", "libs.versions.toml"))
+	if err != nil {
+		return ""
+	}
+	text := string(b)
+	refs := catalogRefs(text)
+	for _, m := range gradleCoord.FindAllStringSubmatch(text, -1) {
+		declareVersion(wanted, m[1], m[2], m[3])
+	}
+	for _, m := range tomlEntry.FindAllStringSubmatch(text, -1) {
+		v := m[7]
+		if m[6] != "" {
+			v = refs[m[6]]
 		}
-		for _, m := range gradleCoord.FindAllStringSubmatch(text, -1) {
-			declare(m[1], m[2], m[3])
-		}
-		for _, m := range tomlEntry.FindAllStringSubmatch(text, -1) {
-			v := m[7]
-			if m[6] != "" {
-				v = refs[m[6]]
+		switch {
+		case m[5] != "":
+			if boot == "" {
+				boot = v
 			}
-			switch {
-			case m[5] != "":
-				if boot == "" {
-					boot = v
-				}
-			case m[1] != "":
-				declare(m[1], m[2], v)
-			default:
-				declare(m[3], m[4], v)
-			}
+		case m[1] != "":
+			declareVersion(wanted, m[1], m[2], v)
+		default:
+			declareVersion(wanted, m[3], m[4], v)
 		}
 	}
-	if boot == "" {
-		return wanted
+	return boot
+}
+
+// catalogRefs reads the [versions] section of a version catalog.
+func catalogRefs(text string) map[string]string {
+	refs := map[string]string{}
+	i := strings.Index(text, "[versions]")
+	if i < 0 {
+		return refs
 	}
+	section := text[i+len("[versions]"):]
+	if j := strings.Index(section, "\n["); j >= 0 {
+		section = section[:j]
+	}
+	for _, m := range tomlVersion.FindAllStringSubmatch(section, -1) {
+		refs[m[1]] = m[2]
+	}
+	return refs
+}
+
+// bootManaged adds what the Spring Boot BOM of that version manages, if it is in a local cache. What the build file
+// says wins over what the BOM manages.
+func bootManaged(wanted map[string]string, boot string) {
 	set := func(key, v string) {
-		if _, declared := wanted[key]; !declared { // what the build file says wins over what the BOM manages
+		if _, declared := wanted[key]; !declared {
 			wanted[key] = v
 		}
 	}
@@ -324,20 +409,12 @@ func wantedVersions(root string) map[string]string {
 		boms = append(append(boms, a...), b...)
 	}
 	if len(boms) == 0 {
-		return wanted
+		return
 	}
 	b, _ := os.ReadFile(boms[0])
-	props := map[string]string{}
-	for _, m := range pomProp.FindAllStringSubmatch(string(b), -1) {
-		if m[1] == m[3] && strings.HasSuffix(m[1], ".version") {
-			props[m[1]] = m[2]
-		}
-	}
+	props := pomProps(string(b), ".version")
 	for _, m := range pomDep.FindAllStringSubmatch(string(b), -1) {
-		v := m[3]
-		if strings.HasPrefix(v, "${") {
-			v = props[strings.Trim(v, "${}")]
-		}
+		v := pomVersion(m[3], props)
 		if v == "" || strings.Contains(v, "$") {
 			continue
 		}
@@ -347,7 +424,6 @@ func wantedVersions(root string) map[string]string {
 			set(m[1]+":"+m[2], v)
 		}
 	}
-	return wanted
 }
 
 var jarRoots = func() []string {
@@ -377,22 +453,7 @@ func loadJarIndex(rebuild bool) (idx map[string][]string, fresh bool, err error)
 }
 
 func buildJarIndex(roots []string) map[string][]string {
-	var jars []string
-	for _, root := range roots {
-		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() || !strings.HasSuffix(p, ".jar") {
-				return nil
-			}
-			// Maven: group/path/artifact/version/artifact-version.jar, Gradle: group/artifact/version/hash/artifact-version.jar
-			for _, vdir := range []string{filepath.Dir(p), filepath.Dir(filepath.Dir(p))} {
-				if d.Name() == filepath.Base(filepath.Dir(vdir))+"-"+filepath.Base(vdir)+".jar" { // also rejects sources, javadoc and other classifiers
-					jars = append(jars, p)
-					break
-				}
-			}
-			return nil
-		})
-	}
+	jars := cachedJars(roots)
 	idx := map[string][]string{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -422,6 +483,30 @@ func buildJarIndex(roots []string) map[string][]string {
 	return idx
 }
 
+// cachedJars lists the artifact jars under the cache roots.
+func cachedJars(roots []string) []string {
+	var jars []string
+	for _, root := range roots {
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() && strings.HasSuffix(p, ".jar") && cachedArtifactJar(p, d.Name()) {
+				jars = append(jars, p)
+			}
+			return nil
+		})
+	}
+	return jars
+}
+
+// cachedArtifactJar: Maven: group/path/artifact/version/artifact-version.jar, Gradle: group/artifact/version/hash/artifact-version.jar
+func cachedArtifactJar(p, name string) bool {
+	for _, vdir := range []string{filepath.Dir(p), filepath.Dir(filepath.Dir(p))} {
+		if name == filepath.Base(filepath.Dir(vdir))+"-"+filepath.Base(vdir)+".jar" { // also rejects sources, javadoc and other classifiers
+			return true
+		}
+	}
+	return false
+}
+
 func jarPackages(jar string) []string {
 	z, err := zip.OpenReader(jar)
 	if err != nil {
@@ -443,34 +528,40 @@ var versionPart = regexp.MustCompile(`\d+|[A-Za-z]+`)
 func versionLess(a, b string) bool {
 	pa, pb := versionPart.FindAllString(a, -1), versionPart.FindAllString(b, -1)
 	for i := 0; i < len(pa) || i < len(pb); i++ {
-		var x, y string
-		if i < len(pa) {
-			x = pa[i]
-		}
-		if i < len(pb) {
-			y = pb[i]
-		}
-		nx, ex := strconv.Atoi(x)
-		ny, ey := strconv.Atoi(y)
-		switch {
-		case x == y:
-			continue
-		case ex == nil && ey == nil:
-			return nx < ny
-		case ex == nil: // number vs qualifier or nothing
-			return false
-		case ey == nil:
-			return true
-		default: // qualifier vs qualifier/nothing: "RELEASE", "Final", "GA" and no qualifier are releases
-			rel := func(s string) bool {
-				s = strings.ToUpper(s)
-				return s == "" || s == "RELEASE" || s == "FINAL" || s == "GA"
-			}
-			if rel(x) != rel(y) {
-				return rel(y)
-			}
-			return x < y
+		if x, y := versionPartAt(pa, i), versionPartAt(pb, i); x != y {
+			return versionPartLess(x, y)
 		}
 	}
 	return false
+}
+
+func versionPartAt(parts []string, i int) string {
+	if i < len(parts) {
+		return parts[i]
+	}
+	return ""
+}
+
+// versionPartLess compares two different parts of a version.
+func versionPartLess(x, y string) bool {
+	nx, ex := strconv.Atoi(x)
+	ny, ey := strconv.Atoi(y)
+	switch {
+	case ex == nil && ey == nil:
+		return nx < ny
+	case ex == nil: // number vs qualifier or nothing
+		return false
+	case ey == nil:
+		return true
+	}
+	// qualifier vs qualifier/nothing: "RELEASE", "Final", "GA" and no qualifier are releases
+	if versionRelease(x) != versionRelease(y) {
+		return versionRelease(y)
+	}
+	return x < y
+}
+
+func versionRelease(s string) bool {
+	s = strings.ToUpper(s)
+	return s == "" || s == "RELEASE" || s == "FINAL" || s == "GA"
 }
