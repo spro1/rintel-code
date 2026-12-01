@@ -3,7 +3,7 @@
 Notable changes to rintel. Versions follow [semantic versioning](https://semver.org); before 1.0, a minor version
 may change behavior.
 
-## Unreleased
+## 0.2.0 (2026-12-01)
 
 ### Added
 
