@@ -278,6 +278,19 @@ func sortCycles(out [][]string) {
 	})
 }
 
+// classCycleEdges leaves out Go source files: in Go the package is the unit, and its files using each other's
+// declarations is not a cycle anyone can or should break. Go types, and files in other languages (modules), stay.
+func classCycleEdges(edges [][2]*gnode) [][2]*gnode {
+	goFile := func(n *gnode) bool { return n.kind == "file" && strings.HasPrefix(n.id, "go:") }
+	var out [][2]*gnode
+	for _, e := range edges {
+		if !goFile(e[0]) && !goFile(e[1]) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func (g *graph) deps(tests, detail bool) *DepsResult {
 	cg := g.classDeps(tests)
 	r := &DepsResult{Packages: []string{}, Dependencies: []PackageDep{}, PackageCycles: [][]string{}, ClassCycles: [][]string{}}
@@ -315,7 +328,7 @@ func (g *graph) deps(tests, detail bool) *DepsResult {
 	if c := cycles(r.Packages, pedges, func(s string) string { return s }); c != nil {
 		r.PackageCycles = c
 	}
-	if c := cycles(cg.classes, cedges, func(n *gnode) string { return n.id }); c != nil {
+	if c := cycles(cg.classes, classCycleEdges(cedges), func(n *gnode) string { return n.id }); c != nil {
 		r.ClassCycles = c
 	}
 	r.addPackageDeps(pd, pedges)
@@ -432,7 +445,7 @@ var ruleTitles = map[string]string{
 	"layer-skip":                "Controller using a repository directly",
 	"unreferenced-method":       "Method nothing references (candidate)",
 	"test-only-code":            "Production code only tests use (candidate)",
-	"untested-class":            "Class no test touches (candidate)",
+	"untested-class":            "Class no test reaches (candidate)",
 }
 
 var ruleOrder = []string{"hardcoded-secret", "sql-concatenation", "tls-verification-disabled", "unsafe-deserialization", "dynamic-code",
@@ -612,14 +625,39 @@ func (by findings) layerRules(g *graph) {
 }
 
 // testTouched returns the classes some test references, directly or through a member.
+// testTouched is every class that test code reaches: directly, or through the calls and uses of what it reaches,
+// as `rintel impact` follows them. A helper type run only through the public API is tested too.
 func testTouched(g *graph) map[*gnode]bool {
-	touched := map[*gnode]bool{}
-	for _, e := range g.edges {
-		if e.src.test && e.dst.top != nil {
-			touched[e.dst.top] = true
+	touched, seen := map[*gnode]bool{}, testReach(g)
+	for n := range seen {
+		if !n.test && n.top != nil {
+			touched[n.top] = true
 		}
 	}
 	return touched
+}
+
+// testReach is test code and everything its calls and uses lead to.
+func testReach(g *graph) map[*gnode]bool {
+	seen := map[*gnode]bool{}
+	var todo []*gnode
+	for _, n := range g.order {
+		if n.test {
+			seen[n] = true
+			todo = append(todo, n)
+		}
+	}
+	for len(todo) > 0 {
+		n := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+		for _, e := range n.out {
+			if d := e.dst; !seen[d] && !d.ext && e.rel != "overrides" { // overrides points up, against the way calls run
+				seen[d] = true
+				todo = append(todo, d)
+			}
+		}
+	}
+	return seen
 }
 
 // ownCode tells whether n is hand-written production code inside a class or file.
@@ -638,7 +676,7 @@ func (by findings) unusedCode(g *graph) {
 			by.unusedMethod(g, n)
 		case n.typ == "class" && n.top == n && !strings.HasPrefix(n.kind, "annotation"):
 			if !touched[n] {
-				by.at("untested-class", n, short(n.id)+" is not referenced by any test")
+				by.at("untested-class", n, short(n.id)+" is not reached by any test, directly or through calls")
 			}
 		}
 	}

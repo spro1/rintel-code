@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/zip"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func copyDemo(t *testing.T, src string) string {
@@ -576,8 +579,15 @@ func TestTypeScript(t *testing.T) {
 		t.Skip("node not found")
 	}
 	dir := copyDemo(t, "testdata/tsdemo")
+	// CommonJS: a relative require loads a repository file, a package require stays a library call
+	os.WriteFile(filepath.Join(dir, "src/cjs.js"), []byte("const store = require(\"./store\");\nconst fs = require(\"fs\");\nmodule.exports = { store, fs };\n"), 0o644)
 	db := mustScan(t, dir, false)
 	q := &Q{dir, db}
+	var req int
+	db.QueryRow(`SELECT COUNT(*) FROM dependencies WHERE src='ts:src/cjs.store' AND dst='ts:src/store.ts' AND relation='uses'`).Scan(&req)
+	if req != 1 {
+		t.Error("require(\"./store\") is not a use of src/store.ts")
+	}
 	if f := flowOf(t, db, "MemoryStore#save"); f != `[{"b":[{"k":"throw","l":18,"t":"throw new Error(\"invalid user\")"}],"k":"if","l":17,"t":"!user.name || user.id \u003c 0"},{"k":"s","l":20,"t":"this.users.set(user.id, user)"}]` {
 		t.Errorf("save flow: %s", f)
 	}
@@ -1340,5 +1350,58 @@ func TestSecurityRuleIDsUnique(t *testing.T) {
 			t.Errorf("rule %s is listed twice in securityRules", r.id)
 		}
 		seen[r.id] = true
+	}
+}
+
+// Every MCP tool answers through the server an agent talks to, on the Go demo in a git repository (for analyze_impact).
+func TestMCPTools(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not found")
+	}
+	dir := copyDemo(t, "testdata/godemo")
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "demo"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	oldScan, oldKorean := firstScan, korean
+	defer func() { firstScan, korean = oldScan, oldKorean }()
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := newMCPServer(&Q{dir, mustScan(t, dir, false)}).Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	calls := []struct {
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"get_overview", map[string]any{}, `"resolved_calls"`},
+		{"search_symbols", map[string]any{"query": "Find"}, "Memory#Find"},
+		{"get_symbol", map[string]any{"symbol": "Memory.Find"}, `"incoming"`},
+		{"get_neighbors", map[string]any{"symbol": "Memory.Find", "direction": "in"}, "web.Server#show"},
+		{"get_api_spec", map[string]any{}, "/users/{id}"},
+		{"get_metrics", map[string]any{"scope": "method", "limit": 3}, `"cc"`},
+		{"get_dependencies", map[string]any{"detail": true}, `"packages"`},
+		{"get_checks", map[string]any{"category": "quality"}, `"debt"`},
+		{"analyze_impact", map[string]any{"base": "HEAD"}, `"changed"`},
+		{"scan_repository", map[string]any{}, `"scan_id"`},
+	}
+	for _, c := range calls {
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: c.tool, Arguments: c.args})
+		if err != nil || r.IsError {
+			t.Errorf("%s: %v %+v", c.tool, err, r)
+			continue
+		}
+		if b, _ := json.Marshal(r.StructuredContent); !strings.Contains(string(b), c.want) {
+			t.Errorf("%s: %.300s lacks %s", c.tool, b, c.want)
+		}
 	}
 }

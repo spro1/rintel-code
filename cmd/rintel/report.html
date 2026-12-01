@@ -1063,12 +1063,12 @@ const RULES = () => ({ // id: [title, what it means]; a function so the texts fo
   "high-coupling": [L("Highly coupled classes", "결합도가 높은 클래스"), L("References, or is referenced by, many other classes (CBO).", "많은 클래스와 서로 참조합니다 (CBO).")],
   "low-cohesion": [L("Classes doing unrelated things", "응집도가 낮은 클래스"), L("Methods fall into groups that share no field and never call each other (LCOM4).", "메서드들이 필드도 공유하지 않고 서로 호출하지도 않는 묶음으로 나뉩니다 (LCOM4).")],
   "package-cycle": [L("Package cycles", "패키지 순환 의존"), L("Packages that depend on each other in a loop.", "서로 돌아가며 의존하는 패키지 묶음.")],
-  "class-cycle": [L("Class cycles", "클래스 순환 의존"), L("Classes that reference each other in a loop.", "서로 돌아가며 참조하는 클래스 묶음.")],
+  "class-cycle": [L("Class cycles", "클래스 순환 의존"), L("Classes that reference each other in a loop. Go source files are left out: in Go the package is the unit.", "서로 돌아가며 참조하는 클래스 묶음. Go 소스 파일은 제외합니다: Go에서는 패키지가 단위입니다.")],
   "layer-violation": [L("Upward layer dependencies", "계층 역방향 의존"), L("A lower layer references a higher one (controller > service > repository > entity).", "아래 계층이 위 계층을 참조합니다 (controller > service > repository > entity).")],
   "layer-skip": [L("Controllers using repositories directly", "컨트롤러가 저장소를 직접 참조"), L("There is a service layer, but these skip it.", "서비스 계층이 있는데 건너뛴 경우입니다.")],
   "unreferenced-method": [L("Unreferenced method candidates", "참조 없는 메서드 후보"), L("Nothing analysis can see references them. Annotated methods, accessors, overrides, entry points and exported Go API are left out.", "분석이 볼 수 있는 범위에서 참조가 없습니다. 어노테이션이 붙은 메서드, 접근자, 오버라이드, 진입점, Go의 공개 API는 제외했습니다.")],
   "test-only-code": [L("Used only by tests", "테스트에서만 쓰는 운영 코드"), L("Production methods whose only references are in tests.", "참조하는 곳이 테스트뿐인 운영 메서드.")],
-  "untested-class": [L("Classes no test touches", "테스트가 닿지 않는 클래스"), L("No test references the class or any of its members directly.", "클래스나 그 멤버를 직접 참조하는 테스트가 없습니다.")],
+  "untested-class": [L("Classes no test reaches", "테스트가 닿지 않는 클래스"), L("No test reaches the class, directly or through the calls and uses of what it runs. Code run only as a separate process (a script, another language) is not followed.", "테스트가 직접이든, 테스트가 실행하는 코드의 호출·사용을 따라서든 이 클래스에 닿지 않습니다. 별도 프로세스(스크립트, 다른 언어)로만 실행되는 코드는 따라가지 않습니다.")],
 });
 const GRADE_COLOR = { S: "var(--ok)", A: "var(--ok)", B: "var(--link)", C: "var(--warn)", D: "var(--bad)" };
 const DOMAINS = ["security", "complexity", "design", "dead-code", "testing"], DOMAIN_COLOR = { security: "var(--bad)", complexity: "var(--warn)", design: "var(--link)", "dead-code": "var(--edge)", testing: "var(--ok)" };

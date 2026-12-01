@@ -18,6 +18,14 @@ may change behavior.
 - `rintel impact` shows, for each changed method, the fewest test cases that run every branch (`min_tests`).
 - The report has an icon and a reworked look.
 
+- TypeScript/JavaScript: `require("./file")` (CommonJS) is a use of that repository file instead of an unresolved
+  call.
+
+### Changed
+
+- `untested-class`: a class is tested when a test reaches it through calls and uses, not only when a test names it.
+- `class-cycle` leaves out Go source files; cycles between Go types are still reported.
+
 ### Fixed
 
 - Java: a class with two Lombok logger annotations got its `log` field from a different one on each run.
@@ -25,7 +33,9 @@ may change behavior.
 ### Internal
 
 - The analyzer's own largest functions and classes are split up, with output unchanged; its technical debt ratio
-  went from 5.6% to 0.4%.
+  went from 5.6% to 0.1%.
+- Unit tests for each language adapter in its own language (Java, TypeScript, Python), run by `go test`, and a test
+  that calls every MCP tool.
 
 ## 0.1.0 (2026-11-27)
 

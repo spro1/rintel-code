@@ -712,7 +712,7 @@ func (e *goEmitter) funcDecl(d *ast.FuncDecl, container string) {
 	attrs := map[string]any{"modifiers": visibility(d.Name.Name), "params": goParams(e.p.info, d.Type)}
 	if d.Body != nil {
 		attrs["m"] = goBodyMetrics(d.Body)
-		attrs["flow"] = (&goFlow{e: e}).list(d.Body.List)
+		attrs["flow"] = (&goFlow{l: e.l}).list(d.Body.List)
 	}
 	e.symbol(irLine{ID: id, Type: "method", Parent: parent, Range: e.rng(d.Pos(), d.End())}, attrs)
 	if d.Body != nil {
@@ -1115,7 +1115,7 @@ func (e *goEmitter) route(call *ast.CallExpr, fn *types.Func, from string) *ast.
 	id := from + sep + strings.TrimRight(routeIDChars.ReplaceAllString(via, "_"), "_")
 	container := goID(e.p.path, strings.ReplaceAll(path.Base(e.file), ".", "_"))
 	e.symbol(irLine{ID: id, Type: "method", Parent: container, Range: e.rng(fl.Pos(), fl.End())}, map[string]any{"kind": "route", "modifiers": []string{}, "params": []any{},
-		"annotations": []map[string]any{{"name": "route", "args": map[string]any{}}}, "m": goBodyMetrics(fl.Body), "flow": (&goFlow{e: e}).list(fl.Body.List)})
+		"annotations": []map[string]any{{"name": "route", "args": map[string]any{}}}, "m": goBodyMetrics(fl.Body), "flow": (&goFlow{l: e.l}).list(fl.Body.List)})
 	e.ref(irLine{From: from, To: id, Via: via, Relation: "routes", Evidence: "declared"}, call.Pos())
 	e.refs(fl.Body, id)
 	return fl
@@ -1172,6 +1172,24 @@ func (c *goComplexity) block(n ast.Node, depth int) {
 
 // node measures one node inside a block at depth; false when it measured the node's children itself.
 func (c *goComplexity) node(x ast.Node, depth int) bool {
+	if c.control(x, depth) {
+		return false // walked by the control structure itself
+	}
+	switch s := x.(type) {
+	case *ast.BinaryExpr:
+		if s.Op == token.LAND || s.Op == token.LOR {
+			c.cc++
+		}
+	case ast.Stmt:
+		if _, isBlock := s.(*ast.BlockStmt); !isBlock {
+			c.stmts++
+		}
+	}
+	return true
+}
+
+// control measures a branching construct and its body; false for anything else.
+func (c *goComplexity) control(x ast.Node, depth int) bool {
 	switch s := x.(type) {
 	case *ast.IfStmt:
 		c.ifStmt(s, depth)
@@ -1188,20 +1206,10 @@ func (c *goComplexity) node(x ast.Node, depth int) bool {
 		c.cases(s.Body, depth)
 	case *ast.FuncLit:
 		c.block(s.Body, depth+1)
-	case *ast.BinaryExpr:
-		if s.Op == token.LAND || s.Op == token.LOR {
-			c.cc++
-		}
-		return true
-	case ast.Stmt:
-		if _, isBlock := s.(*ast.BlockStmt); !isBlock {
-			c.stmts++
-		}
-		return true
 	default:
-		return true
+		return false
 	}
-	return false
+	return true
 }
 
 func (c *goComplexity) ifStmt(s *ast.IfStmt, depth int) {
@@ -1262,15 +1270,15 @@ func (c *goComplexity) expr(n ast.Node) {
 
 // goFlow is the control-flow outline of a body: the statement tree the report draws as a flowchart.
 type goFlow struct {
-	e *goEmitter
+	l *goLoader
 	n int // nodes so far, capped like the other adapters
 }
 
 const flowCap = 400
 
 func (f *goFlow) text(from, to token.Pos) string {
-	a, b := f.e.l.fset.Position(from), f.e.l.fset.Position(to)
-	src := f.e.l.src[a.Filename]
+	a, b := f.l.fset.Position(from), f.l.fset.Position(to)
+	src := f.l.src[a.Filename]
 	if a.Offset >= b.Offset || b.Offset > len(src) {
 		return ""
 	}
@@ -1300,7 +1308,7 @@ func (f *goFlow) list(stmts []ast.Stmt) []map[string]any {
 
 func (f *goFlow) node(k string, s ast.Node, t string) map[string]any {
 	f.n++
-	n := map[string]any{"k": k, "l": f.e.l.fset.Position(s.Pos()).Line}
+	n := map[string]any{"k": k, "l": f.l.fset.Position(s.Pos()).Line}
 	if t != "" {
 		n["t"] = t
 	}
@@ -1326,25 +1334,41 @@ func (f *goFlow) head(s ast.Node, body *ast.BlockStmt) string {
 }
 
 func (f *goFlow) stmt(s ast.Stmt) map[string]any {
-	switch s := s.(type) {
-	case *ast.EmptyStmt:
+	if _, empty := s.(*ast.EmptyStmt); empty {
 		return nil
+	}
+	if n, ok := f.compound(s); ok {
+		return n
+	}
+	return f.simple(s)
+}
+
+// compound is a statement with a body of its own: the chart nests it.
+func (f *goFlow) compound(s ast.Stmt) (map[string]any, bool) {
+	switch s := s.(type) {
 	case *ast.BlockStmt:
-		return f.nested("block", s, "", s.List)
+		return f.nested("block", s, "", s.List), true
 	case *ast.LabeledStmt:
-		return f.nested("block", s, s.Label.Name+":", []ast.Stmt{s.Stmt})
+		return f.nested("block", s, s.Label.Name+":", []ast.Stmt{s.Stmt}), true
 	case *ast.IfStmt:
-		return f.ifStmt(s)
+		return f.ifStmt(s), true
 	case *ast.ForStmt:
-		return f.nested("loop", s, f.head(s, s.Body), s.Body.List)
+		return f.nested("loop", s, f.head(s, s.Body), s.Body.List), true
 	case *ast.RangeStmt:
-		return f.nested("loop", s, f.head(s, s.Body), s.Body.List)
+		return f.nested("loop", s, f.head(s, s.Body), s.Body.List), true
 	case *ast.SwitchStmt:
-		return f.switchStmt(s, strings.TrimSpace(strings.TrimPrefix(f.text(s.Pos(), s.Body.Lbrace), "switch")), s.Body)
+		return f.switchStmt(s, strings.TrimSpace(strings.TrimPrefix(f.text(s.Pos(), s.Body.Lbrace), "switch")), s.Body), true
 	case *ast.TypeSwitchStmt:
-		return f.switchStmt(s, strings.TrimSpace(strings.TrimPrefix(f.text(s.Pos(), s.Body.Lbrace), "switch")), s.Body)
+		return f.switchStmt(s, strings.TrimSpace(strings.TrimPrefix(f.text(s.Pos(), s.Body.Lbrace), "switch")), s.Body), true
 	case *ast.SelectStmt:
-		return f.switchStmt(s, "select", s.Body)
+		return f.switchStmt(s, "select", s.Body), true
+	}
+	return nil, false
+}
+
+// simple is a statement without a body: a jump, a panic, or a plain statement.
+func (f *goFlow) simple(s ast.Stmt) map[string]any {
+	switch s := s.(type) {
 	case *ast.ReturnStmt:
 		return f.node("return", s, f.text(s.Pos(), s.End()))
 	case *ast.BranchStmt:

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"os"
@@ -65,13 +66,13 @@ func (q *Q) Report(lang string, withSource bool) ([]byte, error) {
 	abs, _ := filepath.Abs(q.root)
 	d := reportData{Repo: filepath.Base(abs), Lang: lang, Generated: time.Now().Format("2006-01-02 15:04"), Overview: o,
 		Endpoints: []Endpoint{}, Files: []string{}, Rules: []string{}, Syms: [][]any{}, Edges: [][]any{}, Unresolved: [][]any{}, Flows: map[int]json.RawMessage{}}
-	b := &reportBuilder{q: q, d: &d, files: map[string]int{}, rules: map[string]int{}, symIdx: map[string]int{}}
+	b := &reportBuilder{db: q.db, root: q.root, d: &d, files: map[string]int{}, rules: map[string]int{}, symIdx: map[string]int{}}
 	for _, phase := range []func(int64) error{b.addSymbols, b.addEdges, b.addUnresolved} {
 		if err := phase(scan); err != nil {
 			return nil, err
 		}
 	}
-	if err := b.addEndpoints(); err != nil {
+	if d.Endpoints, err = q.allEndpoints(); err != nil {
 		return nil, err
 	}
 	if d.Metrics, err = q.Metrics(); err != nil {
@@ -95,7 +96,8 @@ func (q *Q) Report(lang string, withSource bool) ([]byte, error) {
 
 // reportBuilder holds the report being filled and the index tables that turn repeated strings into small numbers.
 type reportBuilder struct {
-	q                    *Q
+	db                   *sql.DB
+	root                 string
 	d                    *reportData
 	files, rules, symIdx map[string]int
 }
@@ -125,7 +127,7 @@ type reportSym struct {
 // loadSymbols reads every symbol of the scan and numbers them in order, so parents can be referenced by index.
 func (b *reportBuilder) loadSymbols(scan int64) ([]reportSym, error) {
 	var syms []reportSym
-	rows, err := b.q.db.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), COALESCE(l1,0), external, COALESCE(attrs,'{}')
+	rows, err := b.db.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), COALESCE(l1,0), external, COALESCE(attrs,'{}')
 		FROM symbols WHERE scan_id=? ORDER BY external, id`, scan)
 	if err != nil {
 		return nil, err
@@ -180,7 +182,7 @@ func calledAnnotated(as []annotation) int {
 }
 
 func (b *reportBuilder) addEdges(scan int64) error {
-	rows, err := b.q.db.Query(`SELECT src, dst, relation, evidence_level, COALESCE(rule,''), COALESCE(file,''), COALESCE(line,0)
+	rows, err := b.db.Query(`SELECT src, dst, relation, evidence_level, COALESCE(rule,''), COALESCE(file,''), COALESCE(line,0)
 		FROM dependencies WHERE scan_id=? ORDER BY src, line, dst, relation`, scan)
 	if err != nil {
 		return err
@@ -202,7 +204,7 @@ func (b *reportBuilder) addEdges(scan int64) error {
 }
 
 func (b *reportBuilder) addUnresolved(scan int64) error {
-	rows, err := b.q.db.Query(`SELECT src, text, reason, COALESCE(file,''), COALESCE(line,0) FROM unresolved_refs WHERE scan_id=? ORDER BY reason, file, line`, scan)
+	rows, err := b.db.Query(`SELECT src, text, reason, COALESCE(file,''), COALESCE(line,0) FROM unresolved_refs WHERE scan_id=? ORDER BY reason, file, line`, scan)
 	if err != nil {
 		return err
 	}
@@ -221,15 +223,17 @@ func (b *reportBuilder) addUnresolved(scan int64) error {
 	return nil
 }
 
-func (b *reportBuilder) addEndpoints() error {
+// allEndpoints reads every page of the API spec.
+func (q *Q) allEndpoints() ([]Endpoint, error) {
+	out := []Endpoint{}
 	for cursor := ""; ; {
-		page, err := b.q.APISpec("", 200, cursor)
+		page, err := q.APISpec("", 200, cursor)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		b.d.Endpoints = append(b.d.Endpoints, page.Endpoints...)
+		out = append(out, page.Endpoints...)
 		if cursor = page.NextCursor; cursor == "" {
-			return nil
+			return out, nil
 		}
 	}
 }
@@ -238,7 +242,7 @@ func (b *reportBuilder) addEndpoints() error {
 func (b *reportBuilder) addSources() {
 	b.d.Sources = map[int]string{}
 	for i, f := range b.d.Files {
-		if t, err := os.ReadFile(filepath.Join(b.q.root, f)); err == nil && len(t) <= maxFileSize {
+		if t, err := os.ReadFile(filepath.Join(b.root, f)); err == nil && len(t) <= maxFileSize {
 			b.d.Sources[i] = string(t)
 		}
 	}

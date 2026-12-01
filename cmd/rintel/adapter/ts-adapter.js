@@ -318,11 +318,24 @@ function handlerId(arg) {
 let cur; // the file being scanned: sf, relFile, base, container, and the symbols and uses already written
 function scan(sf) {
   const relFile = rel(realFile(sf)), base = "ts:" + noExt(relFile);
-  const ext = /\.([a-z]+)$/.exec(relFile)[1];
-  cur = { sf, relFile, base, container: base + "." + ext, seen: new Set(), used: new Set() };
+  cur = { sf, relFile, base, container: fileId(relFile), seen: new Set(), used: new Set() };
   put({ kind: "file", file: relFile, ...lineCounts(sf.text) });
   symbol(cur.container, "class", "", sf, { kind: "file", modifiers: [] });
   for (const st of sf.statements) statement(st);
+}
+/** The id of the symbol that stands for a whole file. */
+function fileId(relFile) { return "ts:" + noExt(relFile) + "." + /\.([a-z]+)$/.exec(relFile)[1]; }
+const REQUIRE_EXT = ["", ".js", ".cjs", ".mjs", ".jsx", ".ts", ".tsx", ".vue.ts"];
+/** The repository file `require("./x")` loads (CommonJS), as its file symbol id, or "". */
+function requiredFile(n) {
+  const a = n.arguments && n.arguments[0];
+  if (!ts.isIdentifier(n.expression) || n.expression.text !== "require" || n.arguments.length !== 1 || !ts.isStringLiteral(a) || !a.text.startsWith(".")) return "";
+  const p = path.resolve(path.dirname(cur.sf.fileName), a.text);
+  for (const c of [...REQUIRE_EXT.map(e => p + e), ...REQUIRE_EXT.slice(1).map(e => path.join(p, "index" + e))]) {
+    const sf = program.getSourceFile(c);
+    if (sf && isRepo(realFile(sf))) return fileId(rel(realFile(sf)));
+  }
+  return "";
 }
 function symbol(id, type, parent, node, attrs) { if (cur.seen.has(id)) return; cur.seen.add(id); put({ kind: "symbol", id, type, parent, file: cur.relFile, range: rng(cur.sf, node), attrs }); }
 function ref(from, to, relation, node, via) { if (from && to) put({ kind: "ref", from, to, via, relation, evidence: EVIDENCE[relation], file: cur.relFile, range: rng(cur.sf, node) }); }
@@ -390,6 +403,8 @@ function visit(n, from, callee) {
 }
 /** A call or `new`; true when it registered an inline route handler, whose parts are then already visited. */
 function call(n, from, callee) {
+  const required = ts.isCallExpression(n) && requiredFile(n);
+  if (required) { use(from, required, n); return false; } // loads a file: a use of it, not a call that could fail to resolve
   let name = n.expression;
   while (ts.isParenthesizedExpression(name) || ts.isNonNullExpression(name)) name = name.expression;
   if (ts.isPropertyAccessExpression(name)) name = name.name;

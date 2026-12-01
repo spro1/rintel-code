@@ -825,11 +825,11 @@ func (s *scanRun) write(ir []irLine, missing []string) (*ScanResult, error) {
 	}
 	defer tx.Rollback()
 	w := &txw{tx: tx}
-	if err := w.open(s); err != nil {
+	if err := s.txOpen(w); err != nil {
 		return nil, err
 	}
-	w.files(s)
-	w.ir(s, ir)
+	s.txFiles(w)
+	s.txIR(w, ir)
 	if w.err != nil {
 		return nil, w.err
 	}
@@ -839,7 +839,7 @@ func (s *scanRun) write(ir []irLine, missing []string) (*ScanResult, error) {
 	if err := w.external(); err != nil {
 		return nil, err
 	}
-	r := w.finish(s, missing)
+	r := s.txFinish(w, missing)
 	if w.err != nil {
 		return nil, w.err
 	}
@@ -857,11 +857,11 @@ func (s *scanRun) write(ir []irLine, missing []string) (*ScanResult, error) {
 	return r, nil
 }
 
-// open starts the snapshot row.
+// txOpen starts the snapshot row.
 // A full scan writes a new snapshot. An incremental scan edits the current one in place, inside this transaction:
 // rows of unaffected files stay where they are instead of being copied to a new snapshot, which was most of the
 // cost of a small change in a large repository. Readers see the old state until the commit.
-func (w *txw) open(s *scanRun) error {
+func (s *scanRun) txOpen(w *txw) error {
 	dirty := gitOut(s.root, "status", "--porcelain", "--", ".", ":!.ri") != ""
 	id := s.base
 	commit, branch, started := gitOut(s.root, "rev-parse", "HEAD"), gitOut(s.root, "rev-parse", "--abbrev-ref", "HEAD"), s.start.UTC().Format(time.RFC3339)
@@ -879,8 +879,8 @@ func (w *txw) open(s *scanRun) error {
 	return nil
 }
 
-// files records the files found now and, in an incremental scan, drops what is re-read, removed or derived.
-func (w *txw) files(s *scanRun) {
+// txFiles records the files found now and, in an incremental scan, drops what is re-read, removed or derived.
+func (s *scanRun) txFiles(w *txw) {
 	id := w.id
 	w.exec("CREATE TEMP TABLE IF NOT EXISTS keep (path TEXT PRIMARY KEY)")
 	w.exec("CREATE TEMP TABLE IF NOT EXISTS present (path TEXT PRIMARY KEY)")
@@ -909,8 +909,8 @@ func (w *txw) files(s *scanRun) {
 	}
 }
 
-// ir stores what the adapters reported.
-func (w *txw) ir(s *scanRun, ir []irLine) {
+// txIR stores what the adapters reported.
+func (s *scanRun) txIR(w *txw, ir []irLine) {
 	id := w.id
 	for _, l := range ir {
 		line := 0
@@ -966,8 +966,8 @@ func (w *txw) external() error {
 	return nil
 }
 
-// finish records the scan's result and, after a full scan, drops the older snapshots.
-func (w *txw) finish(s *scanRun, missing []string) *ScanResult {
+// txFinish records the scan's result and, after a full scan, drops the older snapshots.
+func (s *scanRun) txFinish(w *txw, missing []string) *ScanResult {
 	id := w.id
 	if s.base != 0 {
 		// shortcut: an incremental scan sees only the files it re-read, so the previous list is carried along and a

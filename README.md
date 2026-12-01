@@ -174,7 +174,10 @@ classes; god classes (PMD's rule: complexity sum 47 or more, more than 5 fields 
 method pairs sharing a field); package and class dependency cycles; a lower layer depending on a higher one.
 
 Four **notes**: controllers that skip the service layer, and candidates for unreferenced, test-only and untested
-code. Notes come from static relations only, so a framework, reflection or template call can make them wrong.
+code. Notes come from static relations only, so a framework, reflection or template call can make them wrong. A class
+counts as tested when a test reaches it, directly or through the calls and uses of what the test runs; code a test
+starts as a separate process is not followed. Class cycles leave out Go source files, since in Go the package is the
+unit.
 
 Limits are set in [`.ri/config.json`](#configuration). Every rule belongs to a domain (security, complexity, design,
 dead-code, testing), in the JSON output and the report.
