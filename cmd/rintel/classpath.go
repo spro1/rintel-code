@@ -217,7 +217,11 @@ func wantedVersion(wanted map[string]string, key string) string {
 	if v := wanted[key]; v != "" {
 		return v
 	}
-	for g := key[:strings.Index(key, ":")]; g != ""; g = g[:max(strings.LastIndex(g, "."), 0)] {
+	i := strings.Index(key, ":")
+	if i < 0 { // a jar whose path does not say its coordinates
+		return ""
+	}
+	for g := key[:i]; g != ""; g = g[:max(strings.LastIndex(g, "."), 0)] {
 		if v := wanted[g+":*"]; v != "" {
 			return v
 		}

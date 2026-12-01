@@ -14,6 +14,9 @@ may change behavior.
   annotations in Kotlin give endpoints. Needs Node.js. Measured on eight open-source projects: 95.6 to 100% of
   repository calls resolve.
 - The secret, credential and SQL-concatenation rules run on those languages too.
+- Kotlin at compiler level: when the Kotlin compiler is in the local Gradle or Maven cache, its front end resolves
+  Kotlin calls and property uses (library calls included) and unresolved imports are reported as missing libraries;
+  otherwise Kotlin stays syntax-only. Tested with Kotlin 2.0.21 and 2.4.21.
 
 - Technical debt ratio and grade (S/A/B/C/D) for the whole repository, from methods and classes over the limits,
   packages depending on each other both ways and the other findings: the last line of `rintel check`, `debt` in its
@@ -39,6 +42,7 @@ may change behavior.
 ### Fixed
 
 - Java: a class with two Lombok logger annotations got its `log` field from a different one on each run.
+- Widening the classpath no longer panics on a cached jar whose path does not name its coordinates.
 
 ### Internal
 

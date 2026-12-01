@@ -8,6 +8,7 @@ One adapter per language family. Each reads source files and writes the same JSO
 | `../goadapter.go` | Go | in-process (`go/parser`, `go/types`) |
 | `ts-adapter.js` | TypeScript, JavaScript, Vue | the user's Node.js and the bundled TypeScript compiler |
 | `py_adapter.py` | Python | the user's `python3` (`ast` only, run with `-I`) |
+| `KtAdapter.java` | Kotlin calls at compiler level | the user's JDK and the Kotlin compiler (`kotlin-compiler-embeddable`) from the Gradle or Maven cache, front end only; compiled once per compiler into the user cache |
 | `tree-adapter.js` + `tree/*.js` | Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala (syntax only) | the user's Node.js and the bundled web-tree-sitter with prebuilt grammars |
 
 ## Bundled third-party code: web-tree-sitter 0.27.2 and grammars

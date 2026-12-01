@@ -303,12 +303,16 @@ Every response carries a `scan` block. When `scan.stale` is true the working tre
 | Go | the Go toolchain and a `go.mod` | the module cache (`GOMODCACHE`) |
 | TypeScript, JavaScript, Vue | Node.js 18+ | the repository's `node_modules`; the compiler is bundled |
 | Python | `python3` 3.8+ | nothing: third-party imports are recorded by name |
-| Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | nothing: read from syntax, with a bundled tree-sitter |
+| Kotlin | Node.js 18+; for compiler-level calls also a JDK and the Kotlin compiler in the Gradle or Maven cache | the local Gradle and Maven caches, like Java |
+| C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | nothing: read from syntax, with a bundled tree-sitter |
 
 A repository may mix languages. A language whose toolchain is missing is skipped with a warning.
 
-The first four languages are resolved by their own compilers, so a call's target is known from its types. The other
-eight are read from their syntax (tree-sitter 0.27.2 and prebuilt grammars, bundled): a name resolves through the
+The first four languages are resolved by their own compilers, so a call's target is known from its types. So is
+Kotlin when its compiler is in the local Gradle or Maven cache, which building any Kotlin project once puts there:
+rintel then runs the compiler's front end (no code generation, nothing from the repository) on the project's Kotlin
+files and libraries, and `rintel doctor` names the compiler it uses. The other languages, and Kotlin without a cached
+compiler, are read from their syntax (tree-sitter 0.27.2 and prebuilt grammars, bundled): a name resolves through the
 declarations in scope, the imports, the declared types of fields, parameters and variables, and the declared return
 types of repository functions. When the receiver's type cannot be read off the code, a call is linked to the
 repository classes that define a method of that name if there are at most three, marked as inferred. Calls to names
@@ -454,6 +458,9 @@ top-level declarations of one file, and a "package" is a Go package or a directo
 <details>
 <summary>Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala</summary>
 
+- Kotlin with a cached compiler (2.0 and later tested): calls and property uses come from the compiler's resolver,
+  library calls included; unresolved imports are listed as missing libraries, as for Java. Scripts (`.kts`) stay
+  syntax-only.
 - Covered: classes, interfaces, traits, structs, enums, modules and objects; methods, constructors and free
   functions; fields and properties; inheritance and overrides; calls, field uses and type uses, resolved as described
   under [Languages](#languages); annotations and attributes; metrics and control flow.

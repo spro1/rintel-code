@@ -757,7 +757,23 @@ func (s *scanRun) runAdapterFor(a *adapterGroups, fam, m string, g *fileGroup) (
 	case "py":
 		return pyAdapter(s.root, g.all, g.emit)
 	case "tree":
-		return treeAdapter(s.root, g.all, g.emit)
+		ir, err := treeAdapter(s.root, g.all, g.emit)
+		if err != nil || len(kotlinOnly(g.emit)) == 0 {
+			return ir, err
+		}
+		kt, err := kotlinAdapter(s.root, kotlinOnly(g.all), kotlinOnly(g.emit), s.cp, a.javaRoots(m))
+		if err != nil {
+			s.warnings = append(s.warnings, "Kotlin calls were read from syntax only: "+failure(err))
+			return ir, nil
+		}
+		if kt == nil { // no Kotlin compiler in the Gradle or Maven cache
+			return ir, nil
+		}
+		merged, mismatched := mergeKotlin(ir, kt, kotlinOnly(g.emit))
+		if mismatched > 0 {
+			s.warnings = append(s.warnings, fmt.Sprintf("Kotlin: %d compiler-resolved references named a declaration the syntax reader does not have; they were left out", mismatched))
+		}
+		return merged, nil
 	}
 	return nil, nil
 }
@@ -1058,7 +1074,7 @@ func scanVersion(root string) (version string, cp []string, tools map[string]boo
 	}
 	cp, cpKey := classpath(root)
 	tools = toolchains()
-	version = hashOf(adapterSrc)[:12] + ":" + cpKey + ":" + goAdapterVersion + ":" + hashOf(append(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...), pyAdapterSrc...))[:12] + ":" + treeAdapterKey
+	version = hashOf(adapterSrc)[:12] + ":" + cpKey + ":" + goAdapterVersion + ":" + hashOf(append(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...), pyAdapterSrc...))[:12] + ":" + treeAdapterKey + ":" + hashOf(ktAdapterSrc)[:12] + ":kt=" + kotlinVersion()
 	for _, k := range sortedKeys(tools) { // a toolchain appearing later must trigger a rescan of what it could not do before
 		version += fmt.Sprintf(":%s=%t", k, tools[k])
 	}

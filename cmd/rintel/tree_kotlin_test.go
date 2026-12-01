@@ -109,3 +109,61 @@ func TestSecurityOnTreeLanguages(t *testing.T) {
 		}
 	}
 }
+
+// With a Kotlin compiler in the cache, calls and field uses come from the compiler's resolver and land on the same
+// IDs the tree-sitter adapter declares. RINTEL_KOTLIN_CACHE names a Gradle cache root to use instead of the user's.
+func TestKotlinCompiler(t *testing.T) {
+	if _, err := exec.LookPath("javac"); err != nil {
+		t.Skip("javac not found")
+	}
+	if c := os.Getenv("RINTEL_KOTLIN_CACHE"); c != "" {
+		old := jarRoots
+		jarRoots = func() []string { return []string{c} }
+		defer func() { jarRoots = old }()
+	}
+	if jars, _ := kotlinCompiler(); jars == nil {
+		t.Skip("no Kotlin compiler in the Gradle or Maven cache")
+	}
+	dir := copyDemo(t, "testdata/ktdemo")
+	db := mustScan(t, dir, false)
+	var warnings string
+	db.QueryRow(`SELECT COALESCE(json_extract(stats_json, '$.warnings'), '') FROM scans ORDER BY id DESC LIMIT 1`).Scan(&warnings)
+	if warnings != "" {
+		t.Errorf("warnings: %s", warnings)
+	}
+	const user, order = "kt:src/main/kotlin/com/acme/user/", "kt:src/main/kotlin/com/acme/order/"
+	edge := func(from, to, rel string) bool {
+		var n int
+		db.QueryRow(`SELECT COUNT(*) FROM dependencies WHERE src=? AND dst=? AND relation=? AND evidence_level='resolved'`, from, to, rel).Scan(&n)
+		return n > 0
+	}
+	for _, c := range []struct{ from, to, rel string }{
+		{user + "UserService.UserService#create", user + "UserRepository.UserRepository#save", "calls"},
+		{order + "OrderService.OrderService#place", user + "UserService.UserService#create", "calls"},
+		{order + "OrderService.OrderService#place", order + "OrderService.describe", "calls"},
+		{order + "OrderService.OrderService#place", user + "User.User#name", "uses"},
+		{order + "OrderService.describe", order + "OrderService.label", "calls"},
+		// the standard library is on the analysis classpath: its calls are facts too
+		{order + "OrderService.OrderService#place", "kt:lib/kotlin.text.isBlank", "calls"},
+	} {
+		if !edge(c.from, c.to, c.rel) {
+			t.Errorf("missing %s %s -> %s", c.rel, c.from, c.to)
+		}
+	}
+	// a data class's generated copy() is not a call to the class
+	if edge(user+"UserService.UserService#rename", user+"User.User", "calls") {
+		t.Error("copy() reported as a call to User")
+	}
+	var guesses int
+	db.QueryRow(`SELECT COUNT(*) FROM dependencies WHERE file LIKE '%.kt' AND relation='calls' AND evidence_level='heuristic' AND COALESCE(rule,'')<>'class-hierarchy'`).Scan(&guesses)
+	if guesses != 0 {
+		t.Errorf("%d syntax guesses left among Kotlin calls", guesses)
+	}
+}
+
+// A jar whose path does not name its coordinates has an empty key; looking up its wanted version must not panic.
+func TestWantedVersionWithoutCoordinates(t *testing.T) {
+	if v := wantedVersion(map[string]string{"org.x:*": "1.0"}, ""); v != "" {
+		t.Errorf("got %q", v)
+	}
+}

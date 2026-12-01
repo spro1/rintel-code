@@ -769,6 +769,14 @@ func doctorTree() bool {
 		return false
 	}
 	fmt.Println("ok   " + tr("Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala analysis ready, from syntax (bundled tree-sitter 0.27.2)", "Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 구문 분석 가능 (내장 tree-sitter 0.27.2)"))
+	if jars, v := kotlinCompiler(); jars == nil {
+		fmt.Println("--   " + tr("Kotlin calls are read from syntax: no Kotlin compiler in the Gradle or Maven cache (building a Kotlin project once puts it there)",
+			"Kotlin 호출은 구문으로 읽습니다: Gradle·Maven 캐시에 Kotlin 컴파일러가 없습니다 (Kotlin 프로젝트를 한 번 빌드하면 생깁니다)"))
+	} else if _, err := ktAdapterDir(jars); err != nil {
+		fmt.Println("--   " + tr("Kotlin calls are read from syntax: ", "Kotlin 호출은 구문으로 읽습니다: ") + firstLine(err.Error()))
+	} else {
+		fmt.Println("ok   " + fmt.Sprintf(tr("Kotlin calls resolved by the Kotlin %s compiler from the cache", "Kotlin 호출을 캐시의 Kotlin %s 컴파일러로 해석"), v))
+	}
 	return true
 }
 
