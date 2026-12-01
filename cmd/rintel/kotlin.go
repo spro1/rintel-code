@@ -133,16 +133,6 @@ func failure(err error) string {
 // not have here; they stay with the tree-sitter adapter.
 func isKotlin(f string) bool { return strings.HasSuffix(f, ".kt") }
 
-func kotlinOnly(files []string) []string {
-	var out []string
-	for _, f := range files {
-		if isKotlin(f) {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
 // kotlinAdapter runs the compiler adapter on a module's Kotlin files. classpath is the module's libraries (the same
 // jars the Java adapter gets), javaRoots its Java source roots, so Kotlin calls into Java code resolve.
 func kotlinAdapter(root string, files, emit, classpath, javaRoots []string) ([]irLine, error) {
@@ -160,10 +150,11 @@ func kotlinAdapter(root string, files, emit, classpath, javaRoots []string) ([]i
 		"java", "-Xmx4g", "-cp", run, "KtAdapter")
 }
 
-// mergeKotlin replaces what the tree-sitter adapter guessed about Kotlin calls and field uses with what the compiler
-// resolved. A compiler edge to a Kotlin declaration of this run that the tree-sitter adapter did not declare means the
-// two disagree on an ID: it is left out and counted, so the disagreement shows instead of creating a phantom symbol.
-func mergeKotlin(tree, kt []irLine, emit []string) (merged []irLine, mismatched int) {
+// mergeCompiled replaces what the tree-sitter adapter guessed about one language's calls and member uses with what
+// its compiler resolved (Kotlin, C#). A compiler edge to a declaration of this run that the tree-sitter adapter did
+// not declare means the two disagree on an ID: it is left out and counted, so the disagreement shows instead of
+// creating a phantom symbol.
+func mergeCompiled(tree, compiled []irLine, emit []string, prefix string, ours func(string) bool) (merged []irLine, mismatched int) {
 	declared, bases := map[string]bool{}, map[string]bool{}
 	for _, l := range tree {
 		if l.Kind == "symbol" {
@@ -171,11 +162,11 @@ func mergeKotlin(tree, kt []irLine, emit []string) (merged []irLine, mismatched 
 		}
 	}
 	for _, f := range emit {
-		bases["kt:"+strings.TrimSuffix(f, filepath.Ext(f))] = true
+		bases[prefix+":"+strings.TrimSuffix(f, filepath.Ext(f))] = true
 	}
 	// kt:src/a/User.User#name -> kt:src/a/User: the file part ends at the first dot after the last slash
 	inRun := func(id string) bool {
-		if !strings.HasPrefix(id, "kt:") || strings.HasPrefix(id, "kt:lib/") {
+		if !strings.HasPrefix(id, prefix+":") || strings.HasPrefix(id, prefix+":lib/") {
 			return false
 		}
 		i := strings.LastIndex(id, "/") + 1
@@ -185,12 +176,12 @@ func mergeKotlin(tree, kt []irLine, emit []string) (merged []irLine, mismatched 
 		return false
 	}
 	for _, l := range tree {
-		if isKotlin(l.File) && (l.Kind == "unresolved" || l.Kind == "ref" && (l.Relation == "calls" || l.Relation == "uses" && strings.Contains(l.To, "#"))) {
+		if ours(l.File) && (l.Kind == "unresolved" || l.Kind == "ref" && (l.Relation == "calls" || l.Relation == "uses" && strings.Contains(l.To, "#"))) {
 			continue
 		}
 		merged = append(merged, l)
 	}
-	for _, l := range kt {
+	for _, l := range compiled {
 		switch l.Kind {
 		case "ref":
 			if inRun(l.To) && !declared[l.To] || inRun(l.From) && !declared[l.From] {

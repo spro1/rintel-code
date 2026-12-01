@@ -296,14 +296,16 @@ claude mcp add rintel -- rintel mcp
 | TypeScript, JavaScript, Vue | Node.js 18+ | 저장소의 `node_modules`. 컴파일러는 내장 |
 | Python | `python3` 3.8+ | 없음. 외부 패키지 import는 이름으로 기록 |
 | Kotlin | Node.js 18+. 컴파일러 수준 호출 해석에는 JDK와 Gradle·Maven 캐시의 Kotlin 컴파일러 | Java처럼 로컬 Gradle·Maven 캐시 |
-| C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | 없음. 내장 tree-sitter로 구문을 읽음 |
+| C# | Node.js 18+. 컴파일러 수준 호출 해석에는 .NET SDK (Roslyn이 들어 있음) | 마지막 restore 결과(`obj/project.assets.json`), 없으면 `.csproj` 버전으로 NuGet 캐시 |
+| Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | 없음. 내장 tree-sitter로 구문을 읽음 |
 
 한 저장소에 여러 언어가 섞여 있어도 됩니다. 툴체인이 없는 언어는 경고와 함께 건너뜁니다.
 
 앞의 네 언어는 각 언어의 컴파일러로 해석하므로 호출 대상을 타입으로 압니다. Kotlin도 Kotlin 프로젝트를 한 번 빌드해 로컬
 Gradle·Maven 캐시에 컴파일러가 있으면 같습니다. 이때 rintel은 프로젝트의 Kotlin 파일과 라이브러리에 컴파일러의 프론트엔드만
-돌리고(코드 생성 없음, 저장소의 코드는 실행하지 않음), `rintel doctor`가 사용하는 컴파일러를 알려 줍니다. 나머지 언어와
-캐시에 컴파일러가 없는 Kotlin은 구문으로 읽습니다(내장
+돌리고(코드 생성 없음, 저장소의 코드는 실행하지 않음), `rintel doctor`가 사용하는 컴파일러를 알려 줍니다. C#도 .NET SDK가
+설치돼 있으면 같습니다. SDK에 들어 있는 Roslyn이 메모리 안에서 컴파일 정보를 만듭니다. 나머지 언어와 컴파일러가 없는
+Kotlin·C#은 구문으로 읽습니다(내장
 tree-sitter 0.27.2와 미리 빌드된 문법). 이름은 범위 안의 선언, import, 필드·매개변수·변수에 선언된 타입, 저장소 함수에
 선언된 반환 타입으로 해석합니다. 받는 쪽의 타입을 코드에서 알 수 없으면, 그 이름의 메서드를 정의한 저장소 클래스가 셋
 이하일 때 그 클래스들로 연결하고 추정으로 표시합니다. 저장소 안에 선언이 없는 이름(표준 라이브러리, 외부 라이브러리)에
@@ -334,6 +336,10 @@ client-go 기준으로 변경 없는 재스캔은 0.3초, 파일 하나를 고�
 | jq | C | 49 | 100% | 0% | 1.0초 |
 | leveldb | C++ | 132 | 98.7% | 9% | 0.9초 |
 | gitbucket | Scala | 269 | 96.7% | 23% | 16.1초 (JavaScript 527개 포함) |
+
+이 수치는 구문 분석 기준입니다. Kotlin 컴파일러나 .NET SDK는 있는데 프로젝트를 빌드한 적이 없으면 라이브러리 호출도 세어지고,
+라이브러리가 로컬 캐시에 생길 때까지 미해석으로 남습니다(eShopOnWeb은 restore 전 28%). 이때 `rintel stats`가 Java처럼 없는
+라이브러리를 알려 줍니다.
 
 Spring 어노테이션은 Kotlin에서도 Java처럼 동작합니다. spring-petclinic-kotlin에서 엔드포인트 15개가 잡힙니다. Swift와
 Dart는 파일 수만 세고 아직 분석하지 않습니다. 이 tree-sitter 런타임용으로 빌드된 문법이 공개돼 있지 않기 때문입니다.
@@ -447,6 +453,9 @@ Lombok과 컴파일러가 만든 멤버는 제외합니다. Java 밖에서 "클�
 
 - 캐시에 컴파일러가 있는 Kotlin(2.0 이후 버전으로 시험): 호출과 프로퍼티 사용을 컴파일러의 해석기로 정하며 라이브러리
   호출도 포함합니다. 해석되지 않는 import는 Java처럼 없는 라이브러리로 보고합니다. 스크립트(`.kts`)는 구문으로만 읽습니다.
+- .NET SDK가 있는 C#(11로 시험): 호출, 생성자 호출, 프로퍼티·필드·이벤트 사용을 Roslyn의 의미 모델로 정하며 프레임워크와
+  패키지 호출도 포함합니다. 해석되지 않는 `using` 네임스페이스는 없는 라이브러리로 보고합니다. rintel은 restore를 하지
+  않으므로, 솔루션을 한 번 빌드하거나 restore해 NuGet 캐시에 패키지가 있게 해 주세요.
 - 다루는 것: 클래스, 인터페이스, 트레이트, 구조체, enum, 모듈, object, 메서드, 생성자, 자유 함수, 필드와 프로퍼티,
   상속과 오버라이드, [지원 언어](#지원-언어)에 적은 방식으로 해석한 호출·필드 사용·타입 사용, 어노테이션과 어트리뷰트,
   지표와 제어 흐름.
@@ -506,7 +515,7 @@ rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·Type
 - [ ] Windows 검증
 - [x] Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 구문 분석
 - [ ] Swift, Dart (내장 tree-sitter 런타임용 문법이 아직 공개되지 않음)
-- [ ] Kotlin(Gradle 캐시의 Kotlin 컴파일러)과 C#(Roslyn)의 컴파일러 수준 해석
+- [x] Kotlin(Gradle 캐시의 Kotlin 컴파일러)과 C#(.NET SDK의 Roslyn)의 컴파일러 수준 해석
 
 ## 기여
 

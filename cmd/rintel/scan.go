@@ -742,6 +742,23 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 	return ir, nil
 }
 
+// compiled merges a compiler adapter's edges into the tree-sitter adapter's IR; without the compiler (nil, nil) or when
+// it failed, the syntax edges stay and a failure becomes a warning.
+func (s *scanRun) compiled(lang, prefix string, ours func(string) bool, ir, out []irLine, emit []string, err error) []irLine {
+	if err != nil {
+		s.warnings = append(s.warnings, lang+" calls were read from syntax only: "+failure(err))
+		return ir
+	}
+	if out == nil {
+		return ir
+	}
+	merged, mismatched := mergeCompiled(ir, out, emit, prefix, ours)
+	if mismatched > 0 {
+		s.warnings = append(s.warnings, fmt.Sprintf("%s: %d compiler-resolved references named a declaration the syntax reader does not have; they were left out", lang, mismatched))
+	}
+	return merged
+}
+
 func (s *scanRun) runAdapterFor(a *adapterGroups, fam, m string, g *fileGroup) ([]irLine, error) {
 	switch fam {
 	case "java":
@@ -758,22 +775,18 @@ func (s *scanRun) runAdapterFor(a *adapterGroups, fam, m string, g *fileGroup) (
 		return pyAdapter(s.root, g.all, g.emit)
 	case "tree":
 		ir, err := treeAdapter(s.root, g.all, g.emit)
-		if err != nil || len(kotlinOnly(g.emit)) == 0 {
+		if err != nil {
 			return ir, err
 		}
-		kt, err := kotlinAdapter(s.root, kotlinOnly(g.all), kotlinOnly(g.emit), s.cp, a.javaRoots(m))
-		if err != nil {
-			s.warnings = append(s.warnings, "Kotlin calls were read from syntax only: "+failure(err))
-			return ir, nil
+		if emit := onlyFiles(g.emit, isKotlin); len(emit) > 0 {
+			kt, err := kotlinAdapter(s.root, onlyFiles(g.all, isKotlin), emit, s.cp, a.javaRoots(m))
+			ir = s.compiled("Kotlin", "kt", isKotlin, ir, kt, emit, err)
 		}
-		if kt == nil { // no Kotlin compiler in the Gradle or Maven cache
-			return ir, nil
+		if emit := onlyFiles(g.emit, isCSharp); len(emit) > 0 {
+			cs, err := csharpAdapter(s.root, m, onlyFiles(g.all, isCSharp), emit)
+			ir = s.compiled("C#", "cs", isCSharp, ir, cs, emit, err)
 		}
-		merged, mismatched := mergeKotlin(ir, kt, kotlinOnly(g.emit))
-		if mismatched > 0 {
-			s.warnings = append(s.warnings, fmt.Sprintf("Kotlin: %d compiler-resolved references named a declaration the syntax reader does not have; they were left out", mismatched))
-		}
-		return merged, nil
+		return ir, nil
 	}
 	return nil, nil
 }
@@ -1074,7 +1087,7 @@ func scanVersion(root string) (version string, cp []string, tools map[string]boo
 	}
 	cp, cpKey := classpath(root)
 	tools = toolchains()
-	version = hashOf(adapterSrc)[:12] + ":" + cpKey + ":" + goAdapterVersion + ":" + hashOf(append(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...), pyAdapterSrc...))[:12] + ":" + treeAdapterKey + ":" + hashOf(ktAdapterSrc)[:12] + ":kt=" + kotlinVersion()
+	version = hashOf(adapterSrc)[:12] + ":" + cpKey + ":" + goAdapterVersion + ":" + hashOf(append(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...), pyAdapterSrc...))[:12] + ":" + treeAdapterKey + ":" + hashOf(ktAdapterSrc)[:12] + ":kt=" + kotlinVersion() + ":" + hashOf(csAdapterSrc)[:12] + ":cs=" + dotnetVersion()
 	for _, k := range sortedKeys(tools) { // a toolchain appearing later must trigger a rescan of what it could not do before
 		version += fmt.Sprintf(":%s=%t", k, tools[k])
 	}

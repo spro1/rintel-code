@@ -777,6 +777,13 @@ func doctorTree() bool {
 	} else {
 		fmt.Println("ok   " + fmt.Sprintf(tr("Kotlin calls resolved by the Kotlin %s compiler from the cache", "Kotlin 호출을 캐시의 Kotlin %s 컴파일러로 해석"), v))
 	}
+	if _, v := dotnetSDK(); v == "" {
+		fmt.Println("--   " + tr("C# calls are read from syntax: no .NET SDK found", "C# 호출은 구문으로 읽습니다: .NET SDK가 없습니다"))
+	} else if _, err := csAdapterDir(); err != nil {
+		fmt.Println("--   " + tr("C# calls are read from syntax: ", "C# 호출은 구문으로 읽습니다: ") + firstLine(err.Error()))
+	} else {
+		fmt.Println("ok   " + fmt.Sprintf(tr("C# calls resolved by Roslyn from the .NET SDK %s", "C# 호출을 .NET SDK %s의 Roslyn으로 해석"), v))
+	}
 	return true
 }
 

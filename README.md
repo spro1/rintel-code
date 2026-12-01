@@ -304,14 +304,16 @@ Every response carries a `scan` block. When `scan.stale` is true the working tre
 | TypeScript, JavaScript, Vue | Node.js 18+ | the repository's `node_modules`; the compiler is bundled |
 | Python | `python3` 3.8+ | nothing: third-party imports are recorded by name |
 | Kotlin | Node.js 18+; for compiler-level calls also a JDK and the Kotlin compiler in the Gradle or Maven cache | the local Gradle and Maven caches, like Java |
-| C#, Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | nothing: read from syntax, with a bundled tree-sitter |
+| C# | Node.js 18+; for compiler-level calls also a .NET SDK (Roslyn ships in it) | what the last restore resolved (`obj/project.assets.json`), else the NuGet cache by the `.csproj` versions |
+| Rust, Ruby, PHP, C, C++, Scala | Node.js 18+ | nothing: read from syntax, with a bundled tree-sitter |
 
 A repository may mix languages. A language whose toolchain is missing is skipped with a warning.
 
 The first four languages are resolved by their own compilers, so a call's target is known from its types. So is
 Kotlin when its compiler is in the local Gradle or Maven cache, which building any Kotlin project once puts there:
 rintel then runs the compiler's front end (no code generation, nothing from the repository) on the project's Kotlin
-files and libraries, and `rintel doctor` names the compiler it uses. The other languages, and Kotlin without a cached
+files and libraries, and `rintel doctor` names the compiler it uses. C# works the same way with an installed .NET SDK:
+Roslyn, which ships inside it, builds the compilation in memory. The other languages, and Kotlin and C# without their
 compiler, are read from their syntax (tree-sitter 0.27.2 and prebuilt grammars, bundled): a name resolves through the
 declarations in scope, the imports, the declared types of fields, parameters and variables, and the declared return
 types of repository functions. When the receiver's type cannot be read off the code, a call is linked to the
@@ -344,6 +346,10 @@ The syntax-read languages, measured on the files of that language only (the repo
 | jq | C | 49 | 100% | 0% | 1.0 s |
 | leveldb | C++ | 132 | 98.7% | 9% | 0.9 s |
 | gitbucket | Scala | 269 | 96.7% | 23% | 16.1 s (with 527 JavaScript files) |
+
+These are syntax-level numbers. With the Kotlin compiler or a .NET SDK present but the project never built, library
+calls are counted too and stay unresolved until the libraries are in the local cache (eShopOnWeb: 28% before a
+restore), and `rintel stats` lists the missing ones, as for Java.
 
 Spring annotations work in Kotlin as in Java: spring-petclinic-kotlin shows its 15 endpoints. Swift and Dart are
 counted but not analyzed yet: no grammar built for this tree-sitter runtime is published.
@@ -461,6 +467,9 @@ top-level declarations of one file, and a "package" is a Go package or a directo
 - Kotlin with a cached compiler (2.0 and later tested): calls and property uses come from the compiler's resolver,
   library calls included; unresolved imports are listed as missing libraries, as for Java. Scripts (`.kts`) stay
   syntax-only.
+- C# with a .NET SDK (11 tested): calls, constructor calls and property, field and event uses come from Roslyn's
+  semantic model, framework and package calls included; unresolved `using` namespaces are listed as missing
+  libraries. rintel restores nothing: build or restore the solution once so the packages are in the NuGet cache.
 - Covered: classes, interfaces, traits, structs, enums, modules and objects; methods, constructors and free
   functions; fields and properties; inheritance and overrides; calls, field uses and type uses, resolved as described
   under [Languages](#languages); annotations and attributes; metrics and control flow.
@@ -522,7 +531,7 @@ own hotspots (call resolution, the flow builder), which are the next to split.
 - [ ] Windows verification
 - [x] Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala, from syntax
 - [ ] Swift and Dart (no grammar is published for the bundled tree-sitter runtime yet)
-- [ ] Compiler-level resolution for Kotlin (the Kotlin compiler from the Gradle cache) and C# (Roslyn)
+- [x] Compiler-level resolution for Kotlin (the Kotlin compiler from the Gradle cache) and C# (Roslyn from the .NET SDK)
 
 ## Contributing
 
