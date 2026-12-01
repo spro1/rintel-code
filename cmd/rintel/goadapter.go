@@ -624,6 +624,7 @@ func (e *goEmitter) pkg(p *goPkg, testsOnly bool) {
 					c := &goComplexity{cc: 1}
 					c.block(d.Body, 0)
 					attrs["m"] = map[string]int{"cc": c.cc, "nest": c.max, "stmts": c.stmts}
+					attrs["flow"] = (&goFlow{e: e}).list(d.Body.List)
 				}
 				e.symbol(id, "method", parent, file, d.Pos(), d.End(), attrs)
 				if d.Body != nil {
@@ -954,7 +955,7 @@ func (e *goEmitter) route(p *goPkg, call *ast.CallExpr, fn *types.Func, from, fi
 		c.block(fl.Body, 0)
 		container := goID(p.path, strings.ReplaceAll(path.Base(file), ".", "_"))
 		e.symbol(id, "method", container, file, fl.Pos(), fl.End(), map[string]any{"kind": "route", "modifiers": []string{}, "params": []any{},
-			"annotations": []map[string]any{{"name": "route", "args": map[string]any{}}}, "m": map[string]int{"cc": c.cc, "nest": c.max, "stmts": c.stmts}})
+			"annotations": []map[string]any{{"name": "route", "args": map[string]any{}}}, "m": map[string]int{"cc": c.cc, "nest": c.max, "stmts": c.stmts}, "flow": (&goFlow{e: e}).list(fl.Body.List)})
 		e.ref(from, id, via, "routes", "declared", file, call.Pos())
 		e.refs(p, fl.Body, id, file)
 		return fl, id
@@ -1072,6 +1073,150 @@ func (c *goComplexity) expr(n ast.Node) {
 		}
 		return true
 	})
+}
+
+// goFlow is the control-flow outline of a body: the statement tree the report draws as a flowchart.
+type goFlow struct {
+	e *goEmitter
+	n int // nodes so far, capped like the other adapters
+}
+
+const flowCap = 400
+
+func (f *goFlow) text(from, to token.Pos) string {
+	a, b := f.e.l.fset.Position(from), f.e.l.fset.Position(to)
+	src := f.e.l.src[a.Filename]
+	if a.Offset >= b.Offset || b.Offset > len(src) {
+		return ""
+	}
+	t := strings.Join(strings.Fields(string(src[a.Offset:b.Offset])), " ")
+	if r := []rune(t); len(r) > 120 {
+		t = string(r[:120]) + "…"
+	}
+	return t
+}
+
+func (f *goFlow) list(stmts []ast.Stmt) []map[string]any {
+	out := []map[string]any{}
+	for _, s := range stmts {
+		if f.n >= flowCap {
+			if f.n == flowCap {
+				out = append(out, map[string]any{"k": "s", "t": "…"})
+				f.n++
+			}
+			break
+		}
+		if n := f.stmt(s); n != nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func (f *goFlow) node(k string, s ast.Node, t string) map[string]any {
+	f.n++
+	n := map[string]any{"k": k, "l": f.e.l.fset.Position(s.Pos()).Line}
+	if t != "" {
+		n["t"] = t
+	}
+	return n
+}
+
+func (f *goFlow) put(n map[string]any, key string, v []map[string]any) {
+	if len(v) > 0 {
+		n[key] = v
+	}
+}
+
+func (f *goFlow) stmt(s ast.Stmt) map[string]any {
+	switch s := s.(type) {
+	case *ast.EmptyStmt:
+		return nil
+	case *ast.BlockStmt:
+		n := f.node("block", s, "")
+		f.put(n, "b", f.list(s.List))
+		return n
+	case *ast.LabeledStmt:
+		n := f.node("block", s, s.Label.Name+":")
+		f.put(n, "b", f.list([]ast.Stmt{s.Stmt}))
+		return n
+	case *ast.IfStmt:
+		t := f.text(s.Cond.Pos(), s.Cond.End())
+		if s.Init != nil {
+			t = f.text(s.Init.Pos(), s.Init.End()) + "; " + t
+		}
+		n := f.node("if", s, t)
+		f.put(n, "b", f.list(s.Body.List))
+		switch el := s.Else.(type) {
+		case *ast.IfStmt:
+			f.put(n, "e", f.list([]ast.Stmt{el}))
+		case *ast.BlockStmt:
+			f.put(n, "e", f.list(el.List))
+		}
+		return n
+	case *ast.ForStmt:
+		n := f.node("loop", s, strings.TrimSpace(f.text(s.Pos(), s.Body.Lbrace)))
+		f.put(n, "b", f.list(s.Body.List))
+		return n
+	case *ast.RangeStmt:
+		n := f.node("loop", s, strings.TrimSpace(f.text(s.Pos(), s.Body.Lbrace)))
+		f.put(n, "b", f.list(s.Body.List))
+		return n
+	case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+		var body *ast.BlockStmt
+		t := "select"
+		switch sw := s.(type) {
+		case *ast.SwitchStmt:
+			body, t = sw.Body, strings.TrimSpace(strings.TrimPrefix(f.text(sw.Pos(), sw.Body.Lbrace), "switch"))
+		case *ast.TypeSwitchStmt:
+			body, t = sw.Body, strings.TrimSpace(strings.TrimPrefix(f.text(sw.Pos(), sw.Body.Lbrace), "switch"))
+		case *ast.SelectStmt:
+			body = sw.Body
+		}
+		n := f.node("switch", s, t)
+		var cases []map[string]any
+		for _, cl := range body.List {
+			if f.n >= flowCap {
+				break
+			}
+			var label string
+			var stmts []ast.Stmt
+			switch cl := cl.(type) {
+			case *ast.CaseClause:
+				label, stmts = "default", cl.Body
+				if len(cl.List) > 0 {
+					label = "case " + f.text(cl.List[0].Pos(), cl.List[len(cl.List)-1].End())
+				}
+			case *ast.CommClause:
+				label, stmts = "default", cl.Body
+				if cl.Comm != nil {
+					label = "case " + f.text(cl.Comm.Pos(), cl.Comm.End())
+				}
+			}
+			c := f.node("", cl, label)
+			delete(c, "k")
+			f.put(c, "b", f.list(stmts))
+			cases = append(cases, c)
+		}
+		f.put(n, "c", cases)
+		return n
+	case *ast.ReturnStmt:
+		return f.node("return", s, f.text(s.Pos(), s.End()))
+	case *ast.BranchStmt:
+		switch s.Tok {
+		case token.BREAK:
+			return f.node("break", s, f.text(s.Pos(), s.End()))
+		case token.CONTINUE:
+			return f.node("continue", s, f.text(s.Pos(), s.End()))
+		}
+	case *ast.ExprStmt:
+		if c, ok := s.X.(*ast.CallExpr); ok {
+			if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "panic" {
+				return f.node("throw", s, f.text(s.Pos(), s.End()))
+			}
+		}
+	}
+	return f.node("s", s, f.text(s.Pos(), s.End()))
 }
 
 // goLineCounts classifies lines the same way the Java adapter does; a line with code and a comment is code.

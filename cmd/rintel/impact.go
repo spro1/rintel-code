@@ -17,6 +17,7 @@ type ImpactSymbol struct {
 	Evidence string `json:"evidence" jsonschema:"weakest evidence on the path from the change to this symbol"`
 	Via      string `json:"via,omitempty" jsonschema:"the symbol one step closer to the change"`
 	Test     bool   `json:"test,omitempty"`
+	MinTests int    `json:"min_tests,omitempty" jsonschema:"changed methods: their cyclomatic complexity, the fewest test cases that run every branch"`
 }
 
 type ImpactResult struct {
@@ -205,6 +206,7 @@ func (q *Q) Impact(base string, depth int) (*ImpactResult, error) {
 		hit[n.id] = true
 		switch {
 		case rc.depth == 0:
+			is.MinTests = n.cc
 			r.Changed = append(r.Changed, is)
 		case n.test:
 			// a test function, or a test file whose tests are top-level calls (test("...", () => ...)); not fixture types

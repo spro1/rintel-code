@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <!-- self-contained by design: no network access, no third-party code -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f47ad'/><path d='M9 10L23 9M9 10L16 23M23 9L16 23' stroke='%23fff' stroke-width='2.2' stroke-opacity='.7'/><circle cx='9' cy='10' r='3.6' fill='%23fff'/><circle cx='23' cy='9' r='3.6' fill='%23fff'/><circle cx='16' cy='23' r='4.4' fill='%2393baff' stroke='%23fff' stroke-width='2'/></svg>">
 <title>rintel report</title>
 <style>
 :root { --bg:#fff; --chrome:#f3f4f6; --alt:#f8f9fb; --ink:#1b1f24; --muted:#4f5861; --line:#c3c7cd; --soft:#dde0e4; --link:#0f47ad; --sel:#dbe7ff; --selink:#1b1f24; --ok:#2f7a4c; --track:#d3d7dc; --warn:#7a4200; --warnbg:#fff0cc; --bad:#b3261e; --node:#fff; --edge:#6b7480;
@@ -87,12 +88,27 @@ details { margin-top: 10px; font-size: 13px; color: var(--muted); } details dl {
 .tree { font-family: var(--mono); font-size: 13px; padding: 6px 0; }
 .tree .g { display: flex; gap: 6px; padding: 5px 14px; align-items: baseline; } .tree .g.top { font: 650 14px var(--sans); padding-top: 10px; }
 .tree .u { display: grid; grid-template-columns: 14px 44px minmax(0, 1fr); gap: 0 10px; padding: 4px 14px; align-items: baseline; } .tree .u:hover { background: var(--chrome); }
+.brand { display: inline-flex; align-items: center; gap: 7px; font-size: 15px; letter-spacing: .2px; }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 14px 0 4px; }
+.kpi { padding: 10px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--alt); min-width: 0; }
+.kpi b { display: block; font-size: 21px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; } .kpi span { font-size: 12.5px; color: var(--muted); }
+.debt { margin: 12px 0 6px; padding: 14px 16px; border: 1px solid var(--line); border-left-width: 5px; border-radius: 6px; background: var(--alt); }
+.grade { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 8px; color: var(--bg); font: 700 26px var(--sans); }
+.stack { display: flex; height: 14px; max-width: 760px; border-radius: 3px; overflow: hidden; background: var(--track); margin: 6px 0 4px; } .stack i { display: block; height: 100%; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); } .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.chip { display: inline-block; padding: 0 6px; margin-left: 6px; border-radius: 3px; font: 600 11px var(--sans); background: var(--warnbg); color: var(--warn); vertical-align: 1px; white-space: nowrap; }
+/* control-flow chart */
+.fl text { font: 12px var(--mono); fill: var(--ink); } .fl text.lb { font: 11px var(--sans); fill: var(--muted); }
+.fl .ln { fill: none; stroke: var(--edge); stroke-width: 1.3; } .fl .ln.a { marker-end: url(#fa); } .fl .ah { fill: var(--edge); }
+.fl .s rect { fill: var(--node); stroke: var(--line); } .fl .cond polygon { fill: var(--sel); stroke: var(--link); }
+.fl .return rect { fill: var(--ink); } .fl .return text { fill: var(--bg); } .fl .throw rect { fill: var(--bad); } .fl .throw text { fill: #fff; }
+.fl .break rect, .fl .continue rect { fill: var(--track); } .fl .term rect { fill: var(--chrome); stroke: var(--ink); } .fl .fr { fill: none; stroke: var(--muted); stroke-dasharray: 4 3; }
 .tw { width: 14px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; }
 </style>
 </head>
 <body>
 <header>
-  <strong>rintel</strong><span id="repo" class="muted"></span><span id="commit" class="mono muted"></span>
+  <strong class="brand"><svg viewBox="0 0 32 32" width="20" height="20" aria-hidden="true"><rect width="32" height="32" rx="7" fill="var(--link)"/><path d="M9 10L23 9M9 10L16 23M23 9L16 23" stroke="var(--bg)" stroke-width="2.2" stroke-opacity=".7"/><circle cx="9" cy="10" r="3.6" fill="var(--bg)"/><circle cx="23" cy="9" r="3.6" fill="var(--bg)"/><circle cx="16" cy="23" r="4.4" fill="var(--bg)"/></svg>rintel</strong><span id="repo" class="muted"></span><span id="commit" class="mono muted"></span>
   <nav id="nav" role="tablist"></nav>
   <input id="find" type="search" style="margin-left:auto;width:240px">
   <button class="btn" id="theme"></button>
@@ -443,6 +459,8 @@ function overview() {
   const libs = libraries().slice(0, 8);
   return el("div", { class: "page" },
     el("h1", {}, D.repo),
+    kpis(),
+    debtCard(),
     el("p", {}, `${o.scan.commit ? o.scan.commit.slice(0, 7) : L("no git", "git 없음")} · ${L("scan", "스캔")} #${o.scan.id} · ${o.scan.scanned_at.replace("T", " ").replace("Z", " UTC")}`),
     table([L("Package", "패키지"), { t: L("Classes", "클래스"), num: 1 }, { t: L("Methods", "메서드"), num: 1 }, { t: L("Lines", "줄 수"), num: 1 }, { t: L("Warnings", "경고"), num: 1 }, L("Calls resolved", "해석된 호출"), { t: L("Unresolved", "미해석"), num: 1 }, { t: L("Endpoints", "엔드포인트"), num: 1 }], rows,
       [L("Total", "합계"), fmt(tot.classes), fmt(tot.methods), fmt(tot.loc), fmt(tot.warn), ratio(tot.calls, tot.calls + tot.unres), fmt(tot.unres), fmt(tot.eps)]),
@@ -456,15 +474,59 @@ function overview() {
     pkgGraph(d, p => { sel.pkg = p; sel.edge = null; go("deps"); }, e => { sel.edge = e.key; sel.pkg = null; go("deps"); }),
     el("h2", {}, L("Checks", "점검")),
     el("p", {}, L(`${fmt(D.checks.warnings)} warnings (rule violations) and ${fmt(D.checks.notes)} notes (places to review).`, `경고(규칙 위반) ${fmt(D.checks.warnings)}건, 참고(검토할 곳) ${fmt(D.checks.notes)}건.`), " ", el("button", { class: "lk", onclick: () => go("checks") }, L("All checks", "전체 점검"))),
-    D.checks.rules.some(r => r.count > 0) ? el("div", { style: "max-width:760px" }, table([L("Check", "점검 항목"), L("Group", "분류"), L("Kind", "구분"), { t: L("Found", "건수"), num: 1 }],
+    domainBar(),
+    D.checks.rules.some(r => r.count > 0) ? el("div", { style: "max-width:760px" }, table([L("Check", "점검 항목"), L("Domain", "영역"), L("Kind", "구분"), { t: L("Found", "건수"), num: 1 }],
       D.checks.rules.filter(r => r.count > 0).map(r => [el("button", { class: "lk", onclick: () => { cs.cat = "all"; cs.q = ""; cs.jump = r.id; go("checks"); } }, ruleText(r.id)[0]),
-        muted(r.category === "security" ? L("security", "보안") : L("quality", "품질")), muted(r.severity === "warning" ? L("warning", "경고") : L("note", "참고")),
+        muted(domainText(r.domain)), muted(r.severity === "warning" ? L("warning", "경고") : L("note", "참고")),
         el("span", { class: r.severity === "warning" ? "over" : null }, fmt(r.count))]))) : el("div", { class: "empty" }, L("Every check passed.", "모든 점검을 통과했습니다.")),
     el("div", { class: "cols" },
       el("div", {}, el("h2", {}, L("Most depended-on classes", "가장 많이 의존받는 클래스")), el("p", {}, L("Number of other classes that reference it (tests excluded).", "이 클래스를 참조하는 다른 클래스 수 (테스트 제외).")),
         table([L("Class", "클래스"), { t: L("Used by", "의존받음"), num: 1 }, { t: L("Uses", "의존함"), num: 1 }], hot.map(([c, n]) => [symBtn(c), n, d.fout.get(c).size]))),
       el("div", {}, el("h2", {}, L("External libraries", "외부 라이브러리")), el("p", {}, L("Classes using each library, and how many references.", "라이브러리별 사용 클래스 수와 참조 수.")),
         table([L("Library", "라이브러리"), { t: L("Classes", "클래스"), num: 1 }, { t: L("References", "참조"), num: 1 }], libs.map(l => [mono(l.name), l.classes.size, fmt(l.refs)])))));
+}
+// Technical debt: ratio, grade, where it comes from, and the places holding most of it.
+const GRADES = () => [["S", 3, L("Keep it there: reviews and the check gate are enough.", "유지 단계: 리뷰와 점검 게이트만으로 충분합니다.")],
+  ["A", 5, L("Good overall; fix the hotspots below when you touch them.", "전반적으로 양호. 아래 핫스팟을 손댈 때 고치세요.")],
+  ["B", 10, L("Needs steady care: plan debt work in every sprint.", "꾸준한 관리 필요: 스프린트마다 부채 상환 작업을 넣으세요.")],
+  ["C", 20, L("Slows work down: find the causes and plan a focused cleanup.", "생산성에 영향: 원인을 찾아 집중 개선 계획을 세우세요.")],
+  ["D", Infinity, L("Structure first: reduce new features, split god classes and untangle packages.", "구조 개선 우선: 신규 기능을 줄이고 비대 클래스 분해와 패키지 정리를 시작하세요.")]];
+function kpis() {
+  const prod = M.files.filter(f => !off(f)), methods = M.methods.filter(m => !off(m)), o = D.overview, total = o.resolved_calls + o.unresolved_calls;
+  const k = (v, t, onclick) => el(onclick ? "button" : "div", { class: "kpi" + (onclick ? " lk" : ""), onclick, style: onclick ? "color:inherit" : null }, el("b", {}, v), el("span", {}, t));
+  return el("div", { class: "kpis" },
+    k(fmt(prod.reduce((a, f) => a + f.code, 0)), L("code lines, no comments or blanks", "코드 줄 (주석·빈 줄 제외)"), () => go("metrics")),
+    k(fmt(classes.filter(c => !off(c)).length), L("classes and files", "클래스·파일")),
+    k(fmt(methods.length), L("methods", "메서드")),
+    k(methods.length ? (methods.reduce((a, m) => a + m.cc, 0) / methods.length).toFixed(1) : "–", L("average complexity", "평균 복잡도")),
+    k(fmt(D.checks.warnings), L("warnings", "경고"), () => go("checks")),
+    k(pct(o.resolved_calls, total), L("calls resolved", "호출 해석률"), () => go("unresolved")),
+    k(fmt(D.endpoints.length), L("endpoints", "엔드포인트"), () => go("api")));
+}
+function debtCard() {
+  const d = D.checks.debt;
+  if (!d || !d.dev_minutes) return null;
+  const hm = m => m / 60 < 8 ? L(`${(m / 60).toFixed(1)} h`, `${(m / 60).toFixed(1)}시간`) : L(`${(m / 480).toFixed(1)} days`, `${(m / 480).toFixed(1)}일`);
+  const gc = GRADE_COLOR[d.grade], g = GRADES(), cur = g.find(x => x[0] === d.grade), max = 25, x = v => Math.min(v, max) / max * 100;
+  const scale = el("div", { style: "position:relative;display:flex;height:14px;margin:8px 0 2px;max-width:560px", role: "img", "aria-label": `${d.ratio}%` },
+    g.map(([k, hi], i) => { const lo = i ? g[i - 1][1] : 0; return el("div", { title: k, style: `width:${x(hi) - x(lo)}%;background:${k === d.grade ? gc : "var(--track)"};border-right:1px solid var(--bg)` }); }),
+    el("i", { style: `position:absolute;left:calc(${x(d.ratio)}% - 1px);top:-4px;bottom:-4px;width:3px;background:var(--ink)` }));
+  const ticks = el("div", { style: "position:relative;height:16px;max-width:560px;font-size:11.5px;color:var(--muted)" }, g.slice(0, -1).map(([k, hi]) => el("span", { style: `position:absolute;left:${x(hi)}%;transform:translateX(-50%)` }, hi + "%")));
+  return el("div", { class: "debt", style: `border-left-color:${gc}` },
+    el("div", { style: "display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center" },
+      el("span", { class: "grade", style: `background:${gc}`, title: L("technical debt grade", "기술부채 등급") }, d.grade),
+      el("div", {}, el("b", { style: "font-size:19px" }, `${d.ratio}%`), " ", muted(L("technical debt ratio", "기술부채 비율"))),
+      muted(L(`${hm(d.minutes)} to fix · ${hm(d.dev_minutes)} to write anew`, `고치는 데 ${hm(d.minutes)} · 새로 쓰는 데 ${hm(d.dev_minutes)}`))),
+    scale, ticks, el("p", { style: "margin:6px 0 0" }, cur[2]),
+    el("details", {}, el("summary", {}, L("How it is computed, and where the debt is", "계산 방법과 부채가 있는 곳")),
+      el("p", {}, L("Ratio = time to fix / time to write the production code anew × 100 (SQALE). Grade: S under 3%, A under 5%, B under 10%, C under 20%, D from 20%.", "비율 = 고치는 시간 / 운영 코드를 새로 쓰는 시간 × 100 (SQALE). 등급: S 3% 미만, A 5% 미만, B 10% 미만, C 20% 미만, D 20% 이상.")),
+      el("div", { style: "max-width:760px" }, table([L("Part", "구성"), { t: L("Time", "시간"), num: 1 }, L("Measured as", "산정")], [
+        [L("Structure", "구조"), hm(d.structure), L("methods and classes over the check limits: how far over (0 at the limit, 1 at twice) × lines × refactoring minutes per line; method and class views averaged", "점검 기준을 넘은 메서드·클래스: 초과 정도(기준에서 0, 2배에서 1) × 줄 수 × 줄당 리팩터링 시간. 메서드 관점과 클래스 관점의 평균")],
+        [L("Package cycles", "패키지 상호 의존"), hm(d.cycles), L("package pairs depending on each other both ways / pairs with any dependency × code lines × refactoring minutes × 0.9", "양방향 의존 패키지 쌍 / 의존이 있는 쌍 × 코드 줄 수 × 줄당 리팩터링 시간 × 0.9")],
+        [L("Findings", "점검 항목"), hm(d.findings), L("other findings: 30 min per warning, 10 per note, security × 1.2", "그 밖의 점검 결과: 경고 30분, 참고 10분, 보안은 × 1.2")]])),
+      el("p", { class: "note" }, L("The minutes per line are set in .ri/config.json under \"debt\" (defaults: 30 to write, 10 to refactor).", "줄당 시간은 .ri/config.json의 \"debt\"에서 바꿀 수 있습니다 (기본: 작성 30분, 리팩터링 10분).")),
+      d.hotspots.length > 0 && el("div", { style: "max-width:760px" }, el("h2", { style: "margin-top:14px" }, L("Hotspots", "핫스팟")),
+        table([L("Symbol", "심볼"), { t: L("Time", "시간"), num: 1 }, L("Location", "위치")], d.hotspots.map(h => { const s = byId.get(h.symbol); return [s ? symBtn(s) : mono(short(h.symbol)), hm(h.minutes), mono(`${h.file}:${h.line}`)]; })))));
 }
 function pkgGraph(d, onNode, onEdge) {
   const nodes = [...d.P.values()].map(p => ({ id: p.name, label: plabel(p.name), sub: `${p.classes.length} ${L("classes", "클래스")}` }));
@@ -537,6 +599,8 @@ const defs = () => [
   ["CBO", L("coupling between objects: other repository classes it references or is referenced by", "결합도: 이 클래스가 참조하거나 이 클래스를 참조하는 저장소 내 다른 클래스 수")],
   ["RFC", L("response for class: its methods plus the distinct methods they call", "클래스의 메서드 수 + 그 메서드들이 호출하는 서로 다른 메서드 수")],
   ["DIT", L("depth of inheritance tree", "상속 깊이")], ["NOC", L("direct subclasses and implementers", "직접 하위 클래스·구현체 수")],
+  ["ATFD", L("Access to foreign data: fields of other classes this class uses directly or through their getters and setters. Over 5 is one of the three signs of a god class.", "외부 데이터 접근: 이 클래스가 직접 또는 getter/setter로 쓰는 다른 클래스의 필드 수. 5 초과는 god class의 세 징후 중 하나입니다.")],
+  ["TCC", L("Tight class cohesion: share of method pairs (accessors excluded) that use a common field, 0 to 1. Under 1/3 is one of the three signs of a god class; 1 when there are fewer than two methods.", "강한 클래스 응집도: 공통 필드를 쓰는 메서드 쌍의 비율(접근자 제외), 0~1. 1/3 미만은 god class의 세 징후 중 하나이며, 메서드가 둘 미만이면 1입니다.")],
   ["LCOM", L("LCOM4: groups of methods (getters/setters excluded) sharing no field and not calling each other. 1 = cohesive, 2+ = the class does several unrelated things, 0 = not applicable", "LCOM4: 필드를 공유하지도 서로 호출하지도 않는 메서드 묶음 수 (getter/setter 제외). 1 = 응집됨, 2 이상 = 서로 무관한 일을 함께 하고 있음, 0 = 해당 없음")],
   ["Ca / Ce", L("classes outside the package that depend on it / that it depends on", "패키지 밖에서 의존해 오는 클래스 수 / 패키지가 의존하는 바깥 클래스 수")],
   [L("Instability", "불안정도"), "Ce / (Ca + Ce)"], [L("Abstractness", "추상도"), L("interfaces and abstract classes / classes", "인터페이스·추상 클래스 / 전체 클래스")],
@@ -545,7 +609,7 @@ const defs = () => [
 const scopes = () => ({ // [key, label, abbreviation, threshold]; a function so labels follow the language switch
   class: { list: () => M.classes, sort: "wmc", cols: [["id", L("Class", "클래스")], ["loc", L("Lines", "줄 수"), "", TH.cloc], ["methods", L("Methods", "메서드")], ["fields", L("Fields", "필드")],
     ["wmc", L("Complexity sum", "복잡도 합"), "WMC", TH.wmc], ["max_cc", L("Max complexity", "최대 복잡도"), "", TH.cc], ["avg_cc", L("Avg complexity", "평균 복잡도")], ["cbo", L("Coupled classes", "결합 클래스"), "CBO", TH.cbo],
-    ["rfc", L("Response set", "응답 범위"), "RFC"], ["dit", L("Inheritance depth", "상속 깊이"), "DIT"], ["noc", L("Subclasses", "하위 클래스"), "NOC"], ["lcom", L("Unrelated groups", "무관한 묶음"), "LCOM", 1],
+    ["rfc", L("Response set", "응답 범위"), "RFC"], ["dit", L("Inheritance depth", "상속 깊이"), "DIT"], ["noc", L("Subclasses", "하위 클래스"), "NOC"], ["lcom", L("Unrelated groups", "무관한 묶음"), "LCOM", 1], ["atfd", L("Foreign data used", "외부 데이터 사용"), "ATFD", 5], ["tcc", L("Method pairs sharing a field", "필드 공유 메서드 쌍"), "TCC"],
     ["fan_in", L("Used by", "의존받음")], ["fan_out", L("Uses", "의존함")]] },
   method: { list: () => M.methods, sort: "cc", cols: [["id", L("Method", "메서드")], ["cc", L("Complexity", "복잡도"), "CC", TH.cc], ["nesting", L("Nesting", "중첩 깊이"), "", TH.nest], ["loc", L("Lines", "줄 수"), "", TH.loc],
     ["statements", L("Statements", "문장")], ["params", L("Parameters", "매개변수"), "", TH.params], ["called_by", L("Called by", "호출됨")], ["calls", L("Calls", "호출함")]] },
@@ -567,7 +631,8 @@ function metricsView() {
   filter.addEventListener("input", () => { ms.filter = filter.value; const pos = filter.selectionStart; render(); const f = document.querySelector("#mfilter"); if (f) { f.focus(); f.setSelectionRange(pos, pos); } });
   filter.id = "mfilter";
   const test = el("input", { type: "checkbox" }); test.checked = withTests; test.addEventListener("change", () => { withTests = test.checked; render(); });
-  const cell = (r, k) => k === "id" ? (byId.get(r.id) ? symBtn(byId.get(r.id)) : mono(short(r.id))) : k === "name" ? pkgBtn(r.name) : k === "path" ? mono(r.path) : String(r[k]);
+  const gods = godIds();
+  const cell = (r, k) => k === "id" ? [byId.get(r.id) ? symBtn(byId.get(r.id)) : mono(short(r.id)), gods.has(r.id) && el("span", { class: "chip", title: ruleText("god-class")[1] }, L("god class", "비대 클래스"))] : k === "name" ? pkgBtn(r.name) : k === "path" ? mono(r.path) : String(r[k]);
   return el("div", { class: "page" }, el("h1", {}, L("Metrics", "지표")),
     el("p", {}, L(`${fmt(sum("code"))} lines of code, ${fmt(sum("comment"))} comment lines, ${fmt(sum("blank"))} blank · ${fmt(methods.length)} methods, average complexity ${avg}, highest ${methods.reduce((a, m) => Math.max(a, m.cc), 0)}`,
       `코드 ${fmt(sum("code"))}줄, 주석 ${fmt(sum("comment"))}줄, 빈 줄 ${fmt(sum("blank"))}줄 · 메서드 ${fmt(methods.length)}개, 평균 복잡도 ${avg}, 최고 ${methods.reduce((a, m) => Math.max(a, m.cc), 0)}`)),
@@ -720,11 +785,12 @@ function detail(s, d) {
   const tabs = isClass ? [["deps", L("Dependencies", "의존 관계")], ["hier", L("Hierarchy", "상속 계층")], ["refs", `${L("References", "참조")} ${refs.length}`], ["uses", `${L("Uses", "사용")} ${uses.length}`]]
     : s.type === "field" ? [["refs", `${L("References", "참조")} ${refs.length}`]]
     : [["in", `${L("Called by", "호출하는 곳")} ${calls.length}`], ["out", `${L("Calls", "호출 대상")} ${outs.length}`], ["graph", L("Call graph", "호출 그래프")], ["refs", `${L("References", "참조")} ${refs.length}`], ["uses", `${L("Uses", "사용")} ${uses.length}`]];
+  if (D.flows[s.i]) tabs.splice(2, 0, ["flow", L("Control flow", "제어 흐름")]);
   if (srcLines(s.file)) tabs.push(["src", L("Source", "소스")]);
   const mm = mMethod.get(s.id), mc = mClass.get(s.id), kv = pairs => el("div", { class: "kv" }, pairs.map(([k, v]) => el("span", {}, k, " ", el("b", {}, String(v)))));
-  const facts = mm ? kv([[L("complexity", "복잡도"), mm.cc], [L("nesting", "중첩"), mm.nesting], [L("lines", "줄"), mm.loc], [L("statements", "문장"), mm.statements], [L("parameters", "매개변수"), mm.params]])
+  const facts = mm ? kv([[L("complexity", "복잡도"), mm.cc], [L("tests to cover every branch", "모든 분기를 지나는 최소 테스트"), mm.cc], [L("nesting", "중첩"), mm.nesting], [L("lines", "줄"), mm.loc], [L("statements", "문장"), mm.statements], [L("parameters", "매개변수"), mm.params]])
     : mc ? kv([[L("lines", "줄"), mc.loc], [L("methods", "메서드"), mc.methods], [L("fields", "필드"), mc.fields], [L("complexity sum", "복잡도 합"), mc.wmc], [L("max complexity", "최대 복잡도"), mc.max_cc],
-      [L("coupled classes", "결합 클래스"), mc.cbo], [L("unrelated groups", "무관한 묶음"), mc.lcom], [L("inheritance depth", "상속 깊이"), mc.dit], [L("subclasses", "하위 클래스"), mc.noc]]) : null;
+      [L("coupled classes", "결합 클래스"), mc.cbo], [L("unrelated groups", "무관한 묶음"), mc.lcom], [L("foreign data (ATFD)", "외부 데이터 (ATFD)"), mc.atfd], [L("cohesion (TCC)", "응집도 (TCC)"), mc.tcc], [L("inheritance depth", "상속 깊이"), mc.dit], [L("subclasses", "하위 클래스"), mc.noc]]) : null;
   if (!tabs.some(t => t[0] === sel.tab)) sel.tab = tabs[0][0];
   const ep = D.endpoints.filter(e => e.handler === s.id).map(e => `${e.method} ${e.path}`).join(", ");
   let body;
@@ -732,6 +798,9 @@ function detail(s, d) {
   else if (sel.tab === "hier") body = hierarchy(s);
   else if (sel.tab === "graph") body = butterfly(s);
   else if (sel.tab === "src") body = sourceView(s);
+  else if (sel.tab === "flow") body = el("div", { style: "padding:10px 12px" }, el("p", { class: "note", style: "margin:0 0 8px" },
+    L("The method body as a flowchart: conditions are hexagons, a loop's back edge runs on the left and its exit on the right. Runs of plain statements are one box; hover a box for its lines. String values are hidden.", "메서드 본문을 순서도로 그렸습니다. 조건은 육각형, 반복문은 왼쪽으로 되돌아가고 오른쪽으로 빠져나갑니다. 일반 문장이 이어지면 한 상자로 묶었으며, 상자에 마우스를 올리면 줄 번호가 보입니다. 문자열 값은 가렸습니다.")),
+    (g => { const svg = flowChart(D.flows[s.i]); g.append(svg); setTimeout(() => { g.scrollLeft = +svg.dataset.start - g.clientWidth / 2; }, 0); return g; })(el("div", { class: "graph" })));
   else if (sel.tab === "in") body = callTree(s, calls, "in");
   else if (sel.tab === "out") body = [flat(outs, e => S[e.d]), s.unres > 0 && el("p", { class: "note", style: "padding:0 12px" }, L(`${s.unres} call(s) inside this symbol could not be resolved; the list may be incomplete.`, `이 심볼 안의 호출 ${s.unres}건을 해석하지 못해 목록이 불완전할 수 있습니다.`))];
   else if (sel.tab === "refs") body = callTree(s, refs, "in");
@@ -740,6 +809,101 @@ function detail(s, d) {
       el("strong", { class: "mono", style: "font-size:15px" }, parts(short(s.id))), el("span", { class: "mono muted" }, loc(s.file, s.line)), ep && el("span", { class: "mono" }, ep),
       s.synth && el("span", { class: "tag" }, s.synth === "lombok" ? L("generated by Lombok", "Lombok 생성") : L("implicit", "암시적"))), facts),
     el("div", { class: "tabs", role: "tablist" }, tabs.map(([k, t]) => el("button", { class: "tab", role: "tab", "aria-selected": String(sel.tab === k), onclick: () => go("code/" + encodeURIComponent(s.id) + "@" + k) }, t))), body];
+}
+// Control-flow chart. Every block has one entry at the top (x offset cx) and, unless it ends in return/throw/break/continue,
+// one exit at the bottom on the same axis, so blocks stack and nest without a general graph layout.
+function flowChart(flow) {
+  const CW = 7.2, LH = 16, PAD = 10, GAP = 18, MAX = 56, ENDS = ["return", "throw", "break", "continue"];
+  const cut = (t, n = MAX) => t.length > n ? t.slice(0, n - 1) + "…" : t;
+  const tw = t => cut(t).length * CW;
+  const ln = (pts, a) => sv("path", { d: "M" + pts.map(p => p.join(",")).join("L"), class: "ln" + (a ? " a" : "") });
+  const txt = (x, y, t, cls) => sv("text", { x, y, class: cls || null }, t);
+  const EMPTY = { w: 0, h: 0, cx: 0, open: true, empty: true, draw() {} };
+  const box = (lines, kind, title) => {
+    const cond = kind === "if" || kind === "loop" || kind === "switch" || kind === "try", ext = cond ? 12 : 0;
+    const w = Math.max(44, Math.max(...lines.map(tw)) + 2 * PAD + 2 * ext), h = lines.length * LH + 12;
+    return { w, h, cx: w / 2, open: !ENDS.includes(kind), draw(x, y, out) {
+      const shape = cond ? sv("polygon", { points: [[x + ext, y], [x + w - ext, y], [x + w, y + h / 2], [x + w - ext, y + h], [x + ext, y + h], [x, y + h / 2]].join(" ") })
+        : sv("rect", { x, y, width: w, height: h, rx: kind === "s" ? 2 : h / 2 });
+      out.push(sv("g", { class: cond ? "cond" : kind }, sv("title", {}, title), shape, lines.map((t, i) => txt(x + PAD + ext, y + 6 + LH * (i + 0.75), cut(t)))));
+    } };
+  };
+  const stack = blocks => {
+    blocks = blocks.filter(b => !b.empty);
+    if (!blocks.length) return EMPTY;
+    const L = Math.max(...blocks.map(b => b.cx)), R = Math.max(...blocks.map(b => b.w - b.cx));
+    return { w: L + R, h: blocks.reduce((a, b) => a + b.h, 0) + GAP * (blocks.length - 1), cx: L, open: blocks.every(b => b.open), draw(x, y, out) {
+      let cy = y;
+      blocks.forEach((b, i) => { b.draw(x + L - b.cx, cy, out); if (i < blocks.length - 1 && b.open) out.push(ln([[x + L, cy + b.h], [x + L, cy + b.h + GAP]], 1)); cy += b.h + GAP; });
+    } };
+  };
+  const seq = nodes => { // runs of plain statements become one box of up to four lines
+    const out = [];
+    let run = [];
+    const flush = () => { if (!run.length) return; const ls = run.slice(0, 4).map(n => n.t || ""); if (run.length > 4) ls.push(L(`… ${run.length - 4} more`, `… ${run.length - 4}개 더`));
+      out.push(box(ls, "s", run.map(n => `${n.l || ""}: ${n.t || ""}`).join("\n"))); run = []; };
+    for (const n of nodes || []) { if (n.k === "s") { run.push(n); continue; } flush(); out.push(node(n)); }
+    flush();
+    return stack(out);
+  };
+  const frame = (label, b) => { const w = Math.max(b.w, tw(label)) + 20, h = b.h + 30;
+    return { w, h, cx: b.empty ? w / 2 : b.cx + 10, open: b.open, draw(x, y, out) {
+      out.push(sv("rect", { x, y, width: w, height: h, rx: 4, class: "fr" }), txt(x + 8, y + 14, cut(label), "lb"));
+      if (!b.empty) { out.push(ln([[x + b.cx + 10, y], [x + b.cx + 10, y + 22]], 1)); b.draw(x + 10, y + 22, out); }
+    } };
+  };
+  const branches = (head, cols) => {
+    const G = 24, cw = cols.map(c => Math.max(c.b.w, Math.min(tw(c.label), 30 * CW) + 8, 28));
+    const colX = [], ax = [];
+    cols.reduce((x, c, i) => { colX.push(x); ax.push(x + (c.b.empty ? cw[i] / 2 : (cw[i] - c.b.w) / 2 + c.b.cx)); return x + cw[i] + G; }, 0);
+    const W = cw.reduce((a, b) => a + b, 0) + G * (cols.length - 1), mid = (ax[0] + ax[ax.length - 1]) / 2;
+    const off = Math.max(0, head.cx - mid), w = Math.max(W, mid + head.w - head.cx) + off;
+    const ys = head.h + 10, yc = head.h + 34, maxH = Math.max(0, ...cols.map(c => c.b.h)), ym = yc + maxH + 14;
+    const open = cols.some(c => c.b.open);
+    return { w, h: ym, cx: mid + off, open, draw(x, y, out) {
+      const X = x + off, A = ax.map(a => X + a), M = X + mid;
+      head.draw(M - head.cx, y, out);
+      out.push(ln([[M, y + head.h], [M, y + ys]]), ln([[A[0], y + ys], [A[A.length - 1], y + ys]]));
+      const ends = [M];
+      cols.forEach((c, i) => {
+        out.push(ln([[A[i], y + ys], [A[i], y + yc]], !c.b.empty), txt(A[i] + 4, y + ys + 14, cut(c.label, 30), "lb"));
+        if (c.b.empty) { out.push(ln([[A[i], y + yc], [A[i], y + ym]])); ends.push(A[i]); return; }
+        c.b.draw(X + colX[i] + (cw[i] - c.b.w) / 2, y + yc, out);
+        if (c.b.open) { out.push(ln([[A[i], y + yc + c.b.h], [A[i], y + ym]])); ends.push(A[i]); }
+      });
+      if (open) out.push(ln([[Math.min(...ends), y + ym], [Math.max(...ends), y + ym]]));
+    } };
+  };
+  const loop = (head, b) => {
+    const lane = 18, X = Math.max(head.cx, b.cx) + lane, w = X + Math.max(head.w - head.cx, b.w - b.cx) + lane;
+    const bt = head.h + 22, bb = bt + b.h, h = bb + 24;
+    return { w, h, cx: X, open: true, draw(x, y, out) {
+      const ax = x + X, my = y + head.h / 2;
+      head.draw(ax - head.cx, y, out);
+      out.push(ln([[ax, y + head.h], [ax, y + bt]], !b.empty), txt(ax + 4, y + head.h + 14, L("repeat", "반복"), "lb"));
+      b.draw(ax - b.cx, y + bt, out);
+      if (b.open) out.push(ln([[ax, y + bb], [ax, y + bb + 10], [x + 5, y + bb + 10], [x + 5, my], [ax - head.cx, my]], 1));
+      out.push(ln([[ax - head.cx + head.w, my], [x + w - 5, my], [x + w - 5, y + h], [ax, y + h]]), txt(x + w - 4, my - 4, L("done", "끝"), "lb"));
+    } };
+  };
+  function node(n) {
+    switch (n.k) {
+      case "if": return branches(box([n.t || ""], "if", `${n.l}: if ${n.t}`), [{ label: L("yes", "예"), b: seq(n.b) }, { label: L("no", "아니오"), b: seq(n.e) }]);
+      case "loop": return loop(box([n.t || ""], "loop", `${n.l}: ${n.t}`), seq(n.b));
+      case "switch": return n.c && n.c.length ? branches(box([n.t || "switch"], "switch", `${n.l}: switch ${n.t || ""}`), n.c.map(c => ({ label: c.t || "", b: seq(c.b) }))) : box([n.t || "switch"], "switch", `${n.l}`);
+      case "try": { const t = branches(box(["try"], "try", `${n.l}: try`), [{ label: L("normal", "정상"), b: seq(n.b) }, ...(n.c || []).map(c => ({ label: c.t || "", b: seq(c.b) }))]);
+        return n.f ? stack([t, frame("finally", seq(n.f))]) : t; }
+      case "block": return n.t ? frame(n.t, seq(n.b)) : seq(n.b);
+      default: return box([n.t || n.k], ENDS.includes(n.k) ? n.k : "s", `${n.l || ""}: ${n.t || n.k}`);
+    }
+  }
+  const pill = t => { const b = box([t], "term", t); return b; };
+  const body = seq(flow), all = stack([pill(L("start", "시작")), body, ...(body.open ? [pill(L("end", "끝"))] : [])]);
+  const out = [], P = 16;
+  all.draw(P, P, out);
+  const W = all.w + 2 * P, H = all.h + 2 * P;
+  return sv("svg", { class: "fl", width: W, height: H, viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": L("control flow chart", "제어 흐름 순서도"), "data-start": all.cx + P },
+    sv("defs", {}, sv("marker", { id: "fa", viewBox: "0 0 8 8", refX: 7, refY: 4, markerWidth: 7, markerHeight: 7, orient: "auto-start-reverse" }, sv("path", { d: "M0,0L8,4L0,8z", class: "ah" }))), out);
 }
 function flat(edges, pick) {
   if (!edges.length) return el("div", { class: "empty", style: "padding:8px 12px" }, L("none", "없음"));
@@ -895,6 +1059,7 @@ const RULES = () => ({ // id: [title, what it means]; a function so the texts fo
   "deep-nesting": [L("Deep nesting", "깊은 중첩"), L("if, loops and the like nested too deep.", "if·반복문 등이 너무 깊게 겹쳤습니다.")],
   "many-parameters": [L("Too many parameters", "매개변수가 많은 메서드"), L("Hard to call correctly.", "올바르게 호출하기 어렵습니다.")],
   "large-class": [L("Large classes", "큰 클래스"), L("The sum of method complexity (WMC) or the line count is over the limit.", "메서드 복잡도의 합(WMC)이나 줄 수가 기준을 넘습니다.")],
+  "god-class": [L("God classes", "비대 클래스 (God class)"), L("Complexity sum (WMC) of 47 or more, uses more than 5 fields of other classes (ATFD), and fewer than a third of its method pairs share a field (TCC): one class doing the work of several (PMD's GodClass rule).", "메서드 복잡도 합(WMC) 47 이상, 다른 클래스의 필드 5개 초과 사용(ATFD), 필드를 공유하는 메서드 쌍이 1/3 미만(TCC)인 클래스입니다. 여러 클래스가 할 일을 하나가 떠안고 있습니다 (PMD GodClass 규칙).")],
   "high-coupling": [L("Highly coupled classes", "결합도가 높은 클래스"), L("References, or is referenced by, many other classes (CBO).", "많은 클래스와 서로 참조합니다 (CBO).")],
   "low-cohesion": [L("Classes doing unrelated things", "응집도가 낮은 클래스"), L("Methods fall into groups that share no field and never call each other (LCOM4).", "메서드들이 필드도 공유하지 않고 서로 호출하지도 않는 묶음으로 나뉩니다 (LCOM4).")],
   "package-cycle": [L("Package cycles", "패키지 순환 의존"), L("Packages that depend on each other in a loop.", "서로 돌아가며 의존하는 패키지 묶음.")],
@@ -905,6 +1070,20 @@ const RULES = () => ({ // id: [title, what it means]; a function so the texts fo
   "test-only-code": [L("Used only by tests", "테스트에서만 쓰는 운영 코드"), L("Production methods whose only references are in tests.", "참조하는 곳이 테스트뿐인 운영 메서드.")],
   "untested-class": [L("Classes no test touches", "테스트가 닿지 않는 클래스"), L("No test references the class or any of its members directly.", "클래스나 그 멤버를 직접 참조하는 테스트가 없습니다.")],
 });
+const GRADE_COLOR = { S: "var(--ok)", A: "var(--ok)", B: "var(--link)", C: "var(--warn)", D: "var(--bad)" };
+const DOMAINS = ["security", "complexity", "design", "dead-code", "testing"], DOMAIN_COLOR = { security: "var(--bad)", complexity: "var(--warn)", design: "var(--link)", "dead-code": "var(--edge)", testing: "var(--ok)" };
+function domainBar() { // findings per domain, one stacked bar
+  const n = new Map(DOMAINS.map(d => [d, 0]));
+  for (const r of D.checks.rules) n.set(r.domain, (n.get(r.domain) || 0) + r.count);
+  const total = [...n.values()].reduce((a, b) => a + b, 0);
+  if (!total) return null;
+  const ds = DOMAINS.filter(d => n.get(d));
+  return el("div", {}, el("div", { class: "stack", role: "img", "aria-label": ds.map(d => `${domainText(d)} ${n.get(d)}`).join(", ") },
+      ds.map(d => el("i", { title: `${domainText(d)} ${n.get(d)}`, style: `width:${n.get(d) / total * 100}%;background:${DOMAIN_COLOR[d]}` }))),
+    el("div", { class: "legend" }, ds.map(d => el("span", {}, el("i", { style: `background:${DOMAIN_COLOR[d]}` }), domainText(d), " ", el("b", { style: "color:var(--ink)" }, fmt(n.get(d))), ` (${pct(n.get(d), total)})`))));
+}
+const godIds = () => new Set(D.checks.findings.filter(f => f.rule === "god-class").map(f => f.symbol));
+const domainText = d => ({ security: L("security", "보안"), complexity: L("complexity", "복잡도"), design: L("design", "설계"), "dead-code": L("unused code", "미사용 코드"), testing: L("testing", "테스트") })[d] || d;
 const ruleText = id => RULES()[id] || [id, ""];
 const cs = { cat: "all", q: "", open: new Set(), jump: "" };
 function checksView() {
@@ -933,9 +1112,11 @@ function checksView() {
       `운영 코드에서 경고 ${fmt(c.warnings)}건, 참고 ${fmt(c.notes)}건입니다. 경고는 규칙 위반이며 \`rintel check\`를 실패시킵니다. 참고는 검토할 곳입니다. 보안 참고는 그 자체로는 정상인 호출이라 외부 입력이 닿을 때만 문제이고, 나머지 참고는 정적 관계만으로 찾아 프레임워크·리플렉션·템플릿 호출이 보이지 않습니다.`)),
     el("div", { class: "chips" }, chip("all", L("All", "전체"), total(() => true)), chip("security", L("Security", "보안"), total(r => r.category === "security")), chip("quality", L("Quality", "품질"), total(r => r.category === "quality")),
       chip("warning", L("Warnings only", "경고만"), total(r => r.severity === "warning")), filter),
-    hit.length > 0 ? table([L("Check", "점검 항목"), { t: L("Found", "건수"), num: 1 }, L("Kind", "구분"), L("What it means", "의미")], hit.map(r => [
+    domainBar(),
+    hit.length > 0 ? table([L("Check", "점검 항목"), { t: L("Found", "건수"), num: 1 }, L("Domain", "영역"), L("Kind", "구분"), L("What it means", "의미")], hit.map(r => [
       el("button", { class: "lk", onclick: jump(r.id) }, ruleText(r.id)[0]),
       el("span", { class: r.severity === "warning" ? "over" : null, style: r.severity === "warning" ? null : "font-weight:650" }, fmt(n(r))),
+      el("span", { style: "white-space:nowrap" }, el("i", { style: `display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;background:${DOMAIN_COLOR[r.domain]}` }), muted(domainText(r.domain))),
       muted(r.severity === "warning" ? L("warning", "경고") : L("note", "참고")),
       muted(ruleText(r.id)[1], r.threshold > 0 ? L(` Limit: ${r.threshold}.`, ` 기준: ${r.threshold}.`) : "")]))
       : el("div", { class: "empty" }, q ? L("Nothing matches the filter.", "거르기 조건에 맞는 항목이 없습니다.") : L("Nothing found.", "발견된 항목이 없습니다.")),

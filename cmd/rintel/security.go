@@ -241,6 +241,7 @@ var ruleFix = map[string][2]string{
 	"many-parameters":           {"Group the parameters that travel together into one object.", "함께 다니는 매개변수를 객체 하나로 묶으세요."},
 	"large-class":               {"Move a group of related methods and their fields into a class of their own.", "관련된 메서드와 필드 묶음을 별도 클래스로 옮기세요."},
 	"high-coupling":             {"Depend on fewer classes: put an interface in between or move the behavior to where its data is.", "의존하는 클래스를 줄이세요. 인터페이스를 사이에 두거나 동작을 데이터가 있는 쪽으로 옮기세요."},
+	"god-class":                 {"Move each responsibility, with the data it uses, into its own class; move logic that works on another class's fields into that class.", "책임별로 그 책임이 쓰는 데이터와 함께 별도 클래스로 옮기세요. 다른 클래스의 필드를 다루는 로직은 그 클래스로 옮기세요."},
 	"low-cohesion":              {"Split the class along the method groups that share nothing.", "서로 공유하는 것이 없는 메서드 묶음별로 클래스를 나누세요."},
 	"package-cycle":             {"Break one edge of the loop: move the shared type to a third package or invert the dependency with an interface.", "순환의 한 간선을 끊으세요. 공유 타입을 제3의 패키지로 옮기거나 인터페이스로 의존 방향을 뒤집으세요."},
 	"class-cycle":               {"Break one edge of the loop with an interface, an event, or by merging classes that are really one.", "인터페이스나 이벤트로 순환의 한 간선을 끊거나, 사실상 하나인 클래스는 합치세요."},

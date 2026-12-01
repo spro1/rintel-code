@@ -18,6 +18,7 @@ type gnode struct {
 	kind, role, synthetic string
 	annotated, abstract   bool
 	public                bool
+	cc                    int    // cyclomatic complexity of a method body, 0 without one
 	gen                   bool   // generated code: not held to the checks, not drawn by default
 	top                   *gnode // outermost class (Go/TS/Python: named type or file container)
 	in, out               []*gedge
@@ -51,6 +52,7 @@ func (q *Q) loadGraph(scan int64) (*graph, error) {
 		var a symAttrs
 		json.Unmarshal([]byte(attrs), &a)
 		n.kind, n.synthetic, n.role, n.abstract, n.public = a.Kind, a.Synthetic, roleOf(a.Annotations), contains(a.Modifiers, "abstract"), contains(a.Modifiers, "public")
+		n.cc = a.M.CC
 		for _, an := range a.Annotations {
 			if s := simpleName(an.Name); s != "Override" && s != "SuppressWarnings" && s != "Deprecated" && s != "SafeVarargs" && s != "Generated" {
 				n.annotated = true
@@ -321,6 +323,7 @@ type RuleSummary struct {
 	Severity  string  `json:"severity"`
 	Title     string  `json:"title"`
 	Category  string  `json:"category" jsonschema:"security or quality"`
+	Domain    string  `json:"domain" jsonschema:"security, complexity, design, dead-code or testing"`
 	CWE       string  `json:"cwe,omitempty"`
 	Fix       string  `json:"fix,omitempty" jsonschema:"how to fix what this rule reports"`
 	Count     int     `json:"count"`
@@ -333,6 +336,7 @@ type CheckResult struct {
 	Findings     []Finding     `json:"findings" jsonschema:"production code only; grouped by rule, worst first"`
 	Dependencies *DepCheck     `json:"dependency_check,omitempty" jsonschema:"present when known vulnerabilities in dependencies were looked up"`
 	Disabled     []string      `json:"disabled,omitempty" jsonschema:"rules switched off in .ri/config.json: their findings are not in this result"`
+	Debt         *Debt         `json:"debt" jsonschema:"technical debt ratio and grade of the whole repository's production code"`
 	Warnings     int           `json:"warnings"`
 	Notes        int           `json:"notes"`
 }
@@ -368,6 +372,7 @@ var ruleTitles = map[string]string{
 	"large-class":               "Large class",
 	"high-coupling":             "Class coupled to many others",
 	"low-cohesion":              "Class doing unrelated things",
+	"god-class":                 "God class: complex, using other classes' data, incohesive",
 	"package-cycle":             "Package dependency cycle",
 	"class-cycle":               "Class dependency cycle",
 	"layer-violation":           "Lower layer depending on a higher one",
@@ -378,8 +383,17 @@ var ruleTitles = map[string]string{
 }
 
 var ruleOrder = []string{"hardcoded-secret", "sql-concatenation", "tls-verification-disabled", "unsafe-deserialization", "dynamic-code",
-	"weak-crypto", "command-execution", "html-injection", "complex-method", "long-method", "deep-nesting", "many-parameters", "large-class", "high-coupling", "low-cohesion",
+	"weak-crypto", "command-execution", "html-injection", "complex-method", "long-method", "deep-nesting", "many-parameters", "god-class", "large-class", "high-coupling", "low-cohesion",
 	"package-cycle", "class-cycle", "layer-violation", "layer-skip", "unreferenced-method", "test-only-code", "untested-class"}
+
+// ruleDomain groups the rules by what kind of problem they find.
+var ruleDomain = map[string]string{
+	"vulnerable-dependency": "security", "hardcoded-secret": "security", "sql-concatenation": "security", "tls-verification-disabled": "security",
+	"unsafe-deserialization": "security", "dynamic-code": "security", "weak-crypto": "security", "command-execution": "security", "html-injection": "security",
+	"complex-method": "complexity", "long-method": "complexity", "deep-nesting": "complexity", "many-parameters": "complexity",
+	"god-class": "design", "large-class": "design", "high-coupling": "design", "low-cohesion": "design", "package-cycle": "design", "class-cycle": "design",
+	"layer-violation": "design", "layer-skip": "design", "unreferenced-method": "dead-code", "test-only-code": "dead-code", "untested-class": "testing",
+}
 
 // Security notes are places to review: the call is legitimate in itself and only wrong with outside input or a security use.
 var noteRules = map[string]bool{"weak-crypto": true, "command-execution": true, "html-injection": true, "unreferenced-method": true, "test-only-code": true, "untested-class": true, "layer-skip": true}
@@ -447,6 +461,9 @@ func (q *Q) Checks() (*CheckResult, error) {
 		name := short(c.ID)
 		if c.WMC > th.WMC || c.LOC > th.ClassLOC {
 			add("large-class", c.ID, c.File, c.Line, float64(c.WMC), float64(th.WMC), fmt.Sprintf("%s has complexity sum %d and %d lines (limits %d and %d)", name, c.WMC, c.LOC, th.WMC, th.ClassLOC))
+		}
+		if isGodClass(c) {
+			add("god-class", c.ID, c.File, c.Line, float64(c.WMC), 47, fmt.Sprintf("%s has complexity sum %d, uses %d fields of other classes and %.0f%% of its method pairs share a field (limits 47, 5, 33%%)", name, c.WMC, c.ATFD, c.TCC*100))
 		}
 		if c.CBO > th.CBO {
 			add("high-coupling", c.ID, c.File, c.Line, float64(c.CBO), float64(th.CBO), fmt.Sprintf("%s is coupled to %d classes (limit %d)", name, c.CBO, th.CBO))
@@ -619,8 +636,9 @@ func (q *Q) Checks() (*CheckResult, error) {
 		if cwe[id] != "" {
 			cat = "security"
 		}
-		r.Rules = append(r.Rules, RuleSummary{ID: id, Severity: sev, Title: ruleTitles[id], Category: cat, CWE: cwe[id], Fix: ruleFix[id][0], Count: len(fs), Threshold: limit[id]})
+		r.Rules = append(r.Rules, RuleSummary{ID: id, Severity: sev, Title: ruleTitles[id], Category: cat, Domain: ruleDomain[id], CWE: cwe[id], Fix: ruleFix[id][0], Count: len(fs), Threshold: limit[id]})
 		r.Findings = append(r.Findings, fs...)
 	}
+	r.Debt = technicalDebt(m, d, r.Findings, th, cfg.Debt)
 	return r, nil
 }

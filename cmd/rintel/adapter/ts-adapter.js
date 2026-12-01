@@ -160,6 +160,51 @@ function complexity(body) {
   return { cc, nest: max, stmts };
 }
 
+/** Control-flow outline of a body: a tree of statements, the same "flow" shape as the other adapters. */
+function flow(body, sf) {
+  const K = ts.SyntaxKind;
+  let count = 0, cut = false;
+  const T = s => { s = s.replace(/\s+/g, " ").trim(); return s.length > 120 ? s.slice(0, 120) + "…" : s; };
+  const txt = n => T(n.getText(sf).replace(/;\s*$/, ""));
+  const upTo = (n, m) => T(sf.text.slice(n.getStart(sf), m.getStart(sf))); // a header: from the keyword to its body
+  const ln = n => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1;
+  const clean = o => { for (const k in o) if (o[k] === undefined || o[k] === "" || (Array.isArray(o[k]) && !o[k].length)) delete o[k]; return o; };
+  const list = stmts => {
+    const out = [];
+    for (const s of stmts) {
+      if (count >= 400) { if (!cut) { cut = true; out.push({ k: "s", t: "…" }); } break; }
+      const x = one(s);
+      if (x) out.push(x);
+    }
+    return out;
+  };
+  const sub = s => (!s ? [] : s.kind === K.Block ? list(s.statements) : list([s]));
+  const one = n => {
+    if (n.kind === K.EmptyStatement) return null;
+    count++;
+    const l = ln(n);
+    switch (n.kind) {
+      case K.IfStatement: return clean({ k: "if", l, t: txt(n.expression), b: sub(n.thenStatement), e: n.elseStatement && (n.elseStatement.kind === K.IfStatement ? list([n.elseStatement]) : sub(n.elseStatement)) });
+      case K.ForStatement: case K.ForInStatement: case K.ForOfStatement: case K.WhileStatement: return clean({ k: "loop", l, t: upTo(n, n.statement), b: sub(n.statement) });
+      case K.DoStatement: return clean({ k: "loop", l, t: "do … while (" + txt(n.expression) + ")", b: sub(n.statement) });
+      case K.SwitchStatement: return clean({ k: "switch", l, t: txt(n.expression), c: n.caseBlock.clauses.map(c => (count++, clean({ t: c.kind === K.CaseClause ? "case " + txt(c.expression) : "default", l: ln(c), b: list(c.statements) }))) });
+      case K.TryStatement: {
+        const cc = n.catchClause;
+        return clean({ k: "try", l, b: sub(n.tryBlock), c: cc ? [(count++, clean({ t: upTo(cc, cc.block), l: ln(cc), b: sub(cc.block) }))] : [], f: sub(n.finallyBlock) });
+      }
+      case K.LabeledStatement: return clean({ k: "block", l, t: n.label.text + ":", b: sub(n.statement) });
+      case K.Block: return clean({ k: "block", l, b: list(n.statements) });
+      case K.ReturnStatement: return clean({ k: "return", l, t: txt(n) });
+      case K.ThrowStatement: return clean({ k: "throw", l, t: txt(n) });
+      case K.BreakStatement: return clean({ k: "break", l, t: txt(n) });
+      case K.ContinueStatement: return clean({ k: "continue", l, t: txt(n) });
+      case K.FunctionDeclaration: return clean({ k: "s", l, t: T(n.getText(sf).split("\n")[0]) });
+      default: return clean({ k: "s", l, t: txt(n) });
+    }
+  };
+  return body.kind === K.Block ? list(body.statements) : [clean({ k: "return", l: ln(body), t: T(body.getText(sf)) })];
+}
+
 function lineCounts(text) { // a line with code and a comment is code
   let lines = 0, code = 0, comment = 0, blank = 0, block = false, tpl = false;
   for (const line of text.split("\n")) {
@@ -275,7 +320,7 @@ function scan(sf) {
     return inline;
   }
   function fn(id, type, parent, node, f, extra) {
-    symbol(id, type, parent, node, { modifiers: mods(node), annotations: annotations(node), params: params(f), ...(f.body ? { m: complexity(f.body) } : {}), ...extra });
+    symbol(id, type, parent, node, { modifiers: mods(node), annotations: annotations(node), params: params(f), ...(f.body ? { m: complexity(f.body), flow: flow(f.body, sf) } : {}), ...extra });
     refs(f.body, id);
     for (const p of f.parameters || []) { refs(p.type, id); refs(p.initializer, id); }
     refs(f.type, id);

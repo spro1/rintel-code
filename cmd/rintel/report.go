@@ -14,21 +14,22 @@ import (
 var reportHTML string
 
 type reportData struct {
-	Repo       string               `json:"repo"`
-	Lang       string               `json:"lang"`
-	Generated  string               `json:"generated"`
-	Overview   *Overview            `json:"overview"`
-	Endpoints  []Endpoint           `json:"endpoints"`
-	Files      []string             `json:"files"`
-	Rules      []string             `json:"rules"`
-	Syms       [][]any              `json:"syms"`       // id, type, parent index, file index, line, external, synthetic, kind, role, annotated
-	Edges      [][]any              `json:"edges"`      // src, dst, relation, evidence, rule index, file index, line
-	Unresolved [][]any              `json:"unresolved"` // src, text, reason, file index, line
-	Metrics    *Metrics             `json:"metrics"`
-	Checks     *CheckResult         `json:"checks"`
-	Thresholds Thresholds           `json:"thresholds"`
-	Fixes      map[string][2]string `json:"fixes"`             // rule id -> how to fix it, English and Korean
-	Sources    map[int]string       `json:"sources,omitempty"` // file index -> text, only with --source
+	Repo       string                  `json:"repo"`
+	Lang       string                  `json:"lang"`
+	Generated  string                  `json:"generated"`
+	Overview   *Overview               `json:"overview"`
+	Endpoints  []Endpoint              `json:"endpoints"`
+	Files      []string                `json:"files"`
+	Rules      []string                `json:"rules"`
+	Syms       [][]any                 `json:"syms"`       // id, type, parent index, file index, line, external, synthetic, kind, role, annotated
+	Edges      [][]any                 `json:"edges"`      // src, dst, relation, evidence, rule index, file index, line
+	Unresolved [][]any                 `json:"unresolved"` // src, text, reason, file index, line
+	Metrics    *Metrics                `json:"metrics"`
+	Checks     *CheckResult            `json:"checks"`
+	Thresholds Thresholds              `json:"thresholds"`
+	Fixes      map[string][2]string    `json:"fixes"`             // rule id -> how to fix it, English and Korean
+	Sources    map[int]string          `json:"sources,omitempty"` // file index -> text, only with --source
+	Flows      map[int]json.RawMessage `json:"flows"`             // method symbol index -> control-flow outline
 }
 
 // roleOf names the architectural layer a class declares through its stereotype annotation.
@@ -63,7 +64,7 @@ func (q *Q) Report(lang string, withSource bool) ([]byte, error) {
 	scan := o.Scan.ID
 	abs, _ := filepath.Abs(q.root)
 	d := reportData{Repo: filepath.Base(abs), Lang: lang, Generated: time.Now().Format("2006-01-02 15:04"), Overview: o,
-		Endpoints: []Endpoint{}, Files: []string{}, Rules: []string{}, Syms: [][]any{}, Edges: [][]any{}, Unresolved: [][]any{}}
+		Endpoints: []Endpoint{}, Files: []string{}, Rules: []string{}, Syms: [][]any{}, Edges: [][]any{}, Unresolved: [][]any{}, Flows: map[int]json.RawMessage{}}
 
 	intern := func(table *[]string, index map[string]int, s string) int {
 		if s == "" {
@@ -115,6 +116,10 @@ func (q *Q) Report(lang string, withSource bool) ([]byte, error) {
 			if n := simpleName(an.Name); n != "Override" && n != "SuppressWarnings" && n != "Deprecated" && n != "SafeVarargs" && n != "Generated" {
 				annotated = 1
 			}
+		}
+		var fl struct{ Flow json.RawMessage }
+		if json.Unmarshal([]byte(r.attrs), &fl) == nil && len(fl.Flow) > 2 && !r.ext {
+			d.Flows[len(d.Syms)] = maskFlow(fl.Flow)
 		}
 		d.Syms = append(d.Syms, []any{r.id, r.typ, parent, intern(&d.Files, files, r.file), r.line, ext, a.Synthetic, a.Kind, roleOf(a.Annotations), annotated})
 	}
@@ -187,4 +192,35 @@ func (q *Q) Report(lang string, withSource bool) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(strings.Replace(reportHTML, "__DATA__", string(data), 1)), nil
+}
+
+// Flow texts come from every language: single quotes and backticks are strings too (or one character, which loses nothing).
+var anyLiteral = regexp.MustCompile("\"(?:[^\"\\\\]|\\\\.)*\"|'(?:[^'\\\\]|\\\\.)*'|`[^`]*`")
+
+// maskFlow hides string literals in the statement texts of a flow outline, as the Unresolved tab does.
+func maskFlow(raw json.RawMessage) json.RawMessage {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	var walk func(any)
+	walk = func(x any) {
+		switch x := x.(type) {
+		case []any:
+			for _, y := range x {
+				walk(y)
+			}
+		case map[string]any:
+			for k, y := range x {
+				if t, ok := y.(string); ok && k == "t" {
+					x[k] = clean(anyLiteral.ReplaceAllString(t, `"…"`))
+				} else {
+					walk(y)
+				}
+			}
+		}
+	}
+	walk(v)
+	b, _ := json.Marshal(v)
+	return b
 }

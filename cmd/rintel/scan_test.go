@@ -86,6 +86,19 @@ func dump(t *testing.T, db *sql.DB) string {
 	return b.String()
 }
 
+// flowOf returns a method's control-flow outline as canonical JSON (keys sorted), whatever adapter wrote it.
+func flowOf(t *testing.T, db *sql.DB, suffix string) string {
+	t.Helper()
+	var raw string
+	db.QueryRow(`SELECT COALESCE(json_extract(attrs, '$.flow'), '') FROM symbols WHERE id LIKE ?`, "%"+suffix).Scan(&raw)
+	var v any
+	if json.Unmarshal([]byte(raw), &v) != nil {
+		t.Fatalf("no flow for %s", suffix)
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
 func findEdge(edges []Edge, from, to string) *Edge {
 	for i := range edges {
 		if strings.Contains(edges[i].From, from) && strings.Contains(edges[i].To, to) {
@@ -329,9 +342,13 @@ func TestMetrics(t *testing.T) {
 	}
 	autoClasspath = false
 	dir := copyDemo(t, "testdata/demo")
-	m, err := (&Q{dir, mustScan(t, dir, false)}).Metrics()
+	db := mustScan(t, dir, false)
+	m, err := (&Q{dir, db}).Metrics()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if f := flowOf(t, db, "OrderServiceImpl#place(User)"); !strings.HasSuffix(f, `{"k":"return","l":19,"t":"return order.getTotal().amount() \u003e 0 ? order : null"}]`) {
+		t.Errorf("place flow: %s", f)
 	}
 	method := func(suffix string) MethodMetric {
 		for _, x := range m.Methods {
@@ -385,6 +402,9 @@ func TestGo(t *testing.T) {
 	dir := copyDemo(t, "testdata/godemo")
 	db := mustScan(t, dir, false)
 	q := &Q{dir, db}
+	if f := flowOf(t, db, "store.Memory#Find"); f != `[{"b":[{"k":"return","l":30,"t":"return u, nil"}],"k":"if","l":29,"t":"u, ok := m.users[id]; ok"},{"k":"return","l":32,"t":"return nil, ErrNotFound"}]` {
+		t.Errorf("Find flow: %s", f)
+	}
 
 	api, err := q.APISpec("", 0, "")
 	if err != nil || len(api.Endpoints) != 2 || api.Endpoints[0].Method != "POST" || api.Endpoints[0].Path != "/users" ||
@@ -552,6 +572,9 @@ func TestTypeScript(t *testing.T) {
 	dir := copyDemo(t, "testdata/tsdemo")
 	db := mustScan(t, dir, false)
 	q := &Q{dir, db}
+	if f := flowOf(t, db, "MemoryStore#save"); f != `[{"b":[{"k":"throw","l":18,"t":"throw new Error(\"invalid user\")"}],"k":"if","l":17,"t":"!user.name || user.id \u003c 0"},{"k":"s","l":20,"t":"this.users.set(user.id, user)"}]` {
+		t.Errorf("save flow: %s", f)
+	}
 
 	// this.store.save(): a fact up to the interface method, an inference from there to its only implementation
 	in, err := q.Neighbors("MemoryStore.save", "in", 1, "calls", 0, "")
@@ -631,6 +654,9 @@ func TestPython(t *testing.T) {
 	dir := copyDemo(t, "testdata/pydemo")
 	db := mustScan(t, dir, false)
 	q := &Q{dir, db}
+	if f := flowOf(t, db, "Repo#save"); f != `[{"b":[{"k":"throw","l":15,"t":"raise ValueError(\"invalid user\")"}],"k":"if","l":14,"t":"not user.name or user.id \u003c 0"},{"k":"s","l":16,"t":"_USERS[user.id] = user"}]` {
+		t.Errorf("save flow: %s", f)
+	}
 
 	api, err := q.APISpec("", 0, "")
 	if err != nil || len(api.Endpoints) != 2 || api.Endpoints[0].Method != "POST" || api.Endpoints[1].Path != "/users/{user_id}" ||
@@ -1266,5 +1292,35 @@ func TestHostileNamesAndLinks(t *testing.T) {
 	}
 	if deps := pinnedDeps(dir, &Config{}); len(deps) != 0 {
 		t.Errorf("read dependencies through a link: %+v", deps)
+	}
+}
+
+func TestTechnicalDebt(t *testing.T) {
+	th := defaultThresholds
+	m := &Metrics{
+		// complexity twice the limit, nothing else over: a quarter risky, over 30 lines
+		Methods: []MethodMetric{{ID: "a#f", CC: 20, LOC: 30, Nesting: 1, Params: 1}, {ID: "t#f", CC: 99, LOC: 99, Test: true}},
+		// a Go file is not a class, however large
+		Classes: []ClassMetric{{ID: "go:x/a_go", Kind: "file", WMC: 999, LOC: 9999, TCC: 0, ATFD: 99}},
+		Files:   []FileMetric{{Path: "a.go", Code: 100}, {Path: "a_test.go", Code: 500, Test: true}},
+	}
+	d := &DepsResult{Dependencies: []PackageDep{{From: "a", To: "b"}, {From: "b", To: "a"}, {From: "a", To: "c"}}}
+	fs := []Finding{{Rule: "hardcoded-secret", Severity: "warning", Symbol: "a#f"}, {Rule: "complex-method", Severity: "warning", Symbol: "a#f"}}
+	r := technicalDebt(m, d, fs, th, defaultDebt)
+	// structure 0.25×30×10/2 = 37.5; cycles: 1 of 2 package pairs both ways × 100 lines × 10 × 0.9 = 450;
+	// findings: the secret 30 × 1.2 (complex-method is already structure); development 100 × 30
+	if r.Structure != 38 || r.Cycles != 450 || r.Findings != 36 || r.DevMinutes != 3000 || r.Ratio != 17.47 || r.Grade != "C" {
+		t.Errorf("debt: %+v", r)
+	}
+	if len(r.Hotspots) != 1 || r.Hotspots[0].Symbol != "a#f" || r.Hotspots[0].Minutes != 74 {
+		t.Errorf("hotspots: %+v", r.Hotspots)
+	}
+	god := ClassMetric{Kind: "class", WMC: 47, ATFD: 6, TCC: 0.3}
+	if !isGodClass(god) {
+		t.Error("PMD god class not recognised")
+	}
+	god.TCC = 0.34
+	if isGodClass(god) {
+		t.Error("cohesive class taken for a god class")
 	}
 }

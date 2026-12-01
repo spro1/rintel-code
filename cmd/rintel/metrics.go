@@ -48,6 +48,8 @@ type ClassMetric struct {
 	LCOM      int     `json:"lcom" jsonschema:"LCOM4: groups of methods (getters and setters excluded) that share no field and do not call each other; 1 is cohesive, 0 means not applicable"`
 	FanIn     int     `json:"fan_in" jsonschema:"repository classes that reference this class"`
 	FanOut    int     `json:"fan_out" jsonschema:"repository classes this class references"`
+	ATFD      int     `json:"atfd" jsonschema:"access to foreign data: fields of other repository classes this class reads or writes, directly or through their getters and setters"`
+	TCC       float64 `json:"tcc" jsonschema:"tight class cohesion: share of method pairs (accessors excluded) that use a common field; 1 when the class has fewer than two such methods"`
 }
 
 type PackageMetric struct {
@@ -167,12 +169,13 @@ func (q *Q) Metrics() (*Metrics, error) {
 		supers                      []*node
 		link                        map[*node]*node // union-find over methods, for LCOM4
 		own                         []*node
+		foreign                     map[*node]bool // other classes' fields and accessors used, for ATFD
 	}
 	accs := map[*node]*acc{}
 	get := func(c *node) *acc {
 		a := accs[c]
 		if a == nil {
-			a = &acc{coupled: map[*node]bool{}, in: map[*node]bool{}, out: map[*node]bool{}, called: map[*node]bool{}, link: map[*node]*node{}}
+			a = &acc{coupled: map[*node]bool{}, in: map[*node]bool{}, out: map[*node]bool{}, called: map[*node]bool{}, link: map[*node]*node{}, foreign: map[*node]bool{}}
 			accs[c] = a
 		}
 		return a
@@ -236,10 +239,20 @@ func (q *Q) Metrics() (*Metrics, error) {
 			}
 			continue
 		}
+		if (e.rel == "uses" && e.dst.typ == "field") || (e.rel == "calls" && accessor.MatchString(e.dst.id)) {
+			get(st).foreign[e.dst] = true
+		}
 		get(st).out[dt], get(dt).in[st] = true, true
 		get(st).coupled[dt], get(dt).coupled[st] = true, true
 	}
+	usesField := map[*node]map[*node]bool{} // method -> fields of its own class it touches, for TCC
 	for f, users := range fieldUsers {
+		for _, u := range users {
+			if usesField[u] == nil {
+				usesField[u] = map[*node]bool{}
+			}
+			usesField[u][f] = true
+		}
 		a := get(f.top)
 		for _, u := range users[1:] {
 			a.link[find(a, u)] = find(a, users[0])
@@ -297,7 +310,7 @@ func (q *Q) Metrics() (*Metrics, error) {
 		}
 		a := get(n)
 		c := ClassMetric{ID: n.id, Kind: n.a.Kind, Package: pkgOf(n.id), File: n.file, Line: n.l1, Test: test, Generated: gen, LOC: n.l2 - n.l1 + 1, Methods: a.methods, Fields: a.fields,
-			WMC: a.wmc, MaxCC: a.maxCC, CBO: len(a.coupled), RFC: a.methods + len(a.called), DIT: dit(n, map[*node]bool{}), NOC: a.sub, FanIn: len(a.in), FanOut: len(a.out)}
+			WMC: a.wmc, MaxCC: a.maxCC, CBO: len(a.coupled), RFC: a.methods + len(a.called), DIT: dit(n, map[*node]bool{}), NOC: a.sub, FanIn: len(a.in), FanOut: len(a.out), ATFD: len(a.foreign), TCC: 1}
 		if a.methods > 0 {
 			c.AvgCC = round2(float64(a.wmc) / float64(a.methods))
 		}
@@ -307,6 +320,20 @@ func (q *Q) Metrics() (*Metrics, error) {
 				groups[find(a, mth)] = true
 			}
 			c.LCOM = len(groups)
+		}
+		if k := len(a.own); k > 1 {
+			pairs := 0
+			for i := 0; i < k; i++ {
+				for j := i + 1; j < k; j++ {
+					for f := range usesField[a.own[i]] {
+						if usesField[a.own[j]][f] {
+							pairs++
+							break
+						}
+					}
+				}
+			}
+			c.TCC = round2(float64(pairs) / float64(k*(k-1)/2))
 		}
 		m.Classes = append(m.Classes, c)
 		if test || gen {
@@ -415,7 +442,7 @@ func (m *Metrics) table(scope string, name func(id string) string) ([]string, []
 		return []string{"file", "lines", "code", "comment", "blank"}, rows
 	}
 	for _, x := range m.Classes {
-		rows = append(rows, []string{name(x.ID), s(x.LOC), s(x.Methods), s(x.Fields), s(x.WMC), s(x.MaxCC), s(x.AvgCC), s(x.CBO), s(x.RFC), s(x.DIT), s(x.NOC), s(x.LCOM), s(x.FanIn), s(x.FanOut), fmt.Sprintf("%s:%d", x.File, x.Line)})
+		rows = append(rows, []string{name(x.ID), s(x.LOC), s(x.Methods), s(x.Fields), s(x.WMC), s(x.MaxCC), s(x.AvgCC), s(x.CBO), s(x.RFC), s(x.DIT), s(x.NOC), s(x.LCOM), s(x.ATFD), s(x.TCC), s(x.FanIn), s(x.FanOut), fmt.Sprintf("%s:%d", x.File, x.Line)})
 	}
-	return []string{"class", "loc", "methods", "fields", "wmc", "max_cc", "avg_cc", "cbo", "rfc", "dit", "noc", "lcom", "fan_in", "fan_out", "location"}, rows
+	return []string{"class", "loc", "methods", "fields", "wmc", "max_cc", "avg_cc", "cbo", "rfc", "dit", "noc", "lcom", "atfd", "tcc", "fan_in", "fan_out", "location"}, rows
 }

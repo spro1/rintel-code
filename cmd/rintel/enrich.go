@@ -23,6 +23,7 @@ type symAttrs struct {
 	Initialized bool
 	Synthetic   string
 	Returns     string
+	M           struct{ CC int }
 	Params      []struct {
 		Name, Type  string
 		Annotations []annotation

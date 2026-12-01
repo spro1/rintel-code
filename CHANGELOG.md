@@ -3,6 +3,21 @@
 Notable changes to rintel. Versions follow [semantic versioning](https://semver.org); before 1.0, a minor version
 may change behavior.
 
+## Unreleased
+
+### Added
+
+- Technical debt ratio and grade (S/A/B/C/D) for the whole repository, from methods and classes over the limits,
+  packages depending on each other both ways and the other findings: the last line of `rintel check`, `debt` in its
+  JSON, and a card with the parts and the hotspots on the report's overview. Minutes per line in `.ri/config.json`
+  under `debt`.
+- `god-class` rule (PMD's GodClass), with two new class metrics: ATFD (other classes' fields used) and TCC (method
+  pairs sharing a field).
+- Every rule has a domain: security, complexity, design, dead-code or testing.
+- Control-flow flowchart of every method in the report's Structure tab, for all four languages.
+- `rintel impact` shows, for each changed method, the fewest test cases that run every branch (`min_tests`).
+- The report has an icon and a reworked look.
+
 ## 0.1.0 (2026-11-27)
 
 First public version.

@@ -15,12 +15,13 @@ type Config struct {
 	Exclude    []string   `json:"exclude"`    // glob patterns of paths to leave out, e.g. "**/*.pb.go", "legacy/**"
 	Thresholds Thresholds `json:"thresholds"` // limits used by `rintel check`
 	Disable    []string   `json:"disable"`    // rule ids to switch off
+	Debt       DebtConfig `json:"debt"`       // minutes behind the technical debt ratio
 	exclude    []*regexp.Regexp
 	err        error
 }
 
 func loadConfig(root string) *Config {
-	c := &Config{Thresholds: defaultThresholds}
+	c := &Config{Thresholds: defaultThresholds, Debt: defaultDebt}
 	b, err := os.ReadFile(filepath.Join(root, ".ri", "config.json"))
 	if err != nil {
 		return c
@@ -28,13 +29,16 @@ func loadConfig(root string) *Config {
 	dec := json.NewDecoder(strings.NewReader(string(b)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(c); err != nil {
-		return &Config{Thresholds: defaultThresholds, err: fmt.Errorf(".ri/config.json: %v", err)}
+		return &Config{Thresholds: defaultThresholds, Debt: defaultDebt, err: fmt.Errorf(".ri/config.json: %v", err)}
 	}
 	for name, v := range map[string]int{"cc": c.Thresholds.CC, "method_loc": c.Thresholds.MethodLOC, "nesting": c.Thresholds.Nesting, "params": c.Thresholds.Params,
 		"wmc": c.Thresholds.WMC, "class_loc": c.Thresholds.ClassLOC, "cbo": c.Thresholds.CBO, "lcom": c.Thresholds.LCOM} {
 		if v < 1 { // a zero or negative limit would flag everything; to switch a rule off there is "disable"
 			c.err = fmt.Errorf(".ri/config.json: threshold %q must be 1 or more, got %d", name, v)
 		}
+	}
+	if c.Debt.DevMinutesPerLOC <= 0 || c.Debt.RefactorMinutesPerLOC <= 0 {
+		c.err = fmt.Errorf(".ri/config.json: debt minutes per line must be more than 0")
 	}
 	for _, id := range c.Disable {
 		if ruleTitles[id] == "" {

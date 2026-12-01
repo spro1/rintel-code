@@ -268,6 +268,85 @@ def complexity(fn):
     return {"cc": st["cc"], "nest": st["max"], "stmts": st["stmts"]}
 
 
+def flow(mod, fn):
+    """The body as a statement tree for the report's flowchart (k: s/if/loop/switch/try/block/return/throw/break/continue)."""
+    lines, cnt = mod.src.split("\n"), [0]
+
+    def seg(n):
+        try:
+            return ast.get_source_segment(mod.src, n) or ""
+        except Exception:
+            return ""
+
+    def cut(s):
+        s = " ".join(s.split())
+        return s[:120] + "…" if len(s) > 120 else s
+
+    def kw(a, b, word):  # the line of an `else:`/`finally:` keyword, which the tree does not record
+        for i in range(a, b + 1):
+            if lines[i - 1].lstrip().startswith(word):
+                return i
+        return b
+
+    def clean(o):
+        return {k: v for k, v in o.items() if v != "" and v != []}
+
+    def room(lst):  # at most 400 nodes; the first one over the cap becomes a single "…"
+        cnt[0] += 1
+        if cnt[0] == 401:
+            lst.append({"k": "s", "t": "…"})
+        return cnt[0] <= 400
+
+    def seq(stmts):
+        res = []
+        for n in stmts:
+            if not room(res):
+                break
+            res.append(clean(one(n)))
+            if isinstance(n, (ast.For, ast.AsyncFor, ast.While)) and n.orelse and room(res):
+                res.append(clean({"k": "block", "l": kw(n.body[-1].end_lineno, n.orelse[0].lineno, "else"), "t": "else (no break)", "b": seq(n.orelse)}))
+        return res
+
+    def one(n):
+        c, o = n.__class__.__name__, {"l": n.lineno}
+        if isinstance(n, ast.If):
+            o.update(k="if", t=cut(seg(n.test)), b=seq(n.body), e=seq(n.orelse))
+        elif isinstance(n, (ast.For, ast.AsyncFor)):
+            o.update(k="loop", t=cut(("async " if c == "AsyncFor" else "") + "for %s in %s" % (seg(n.target), seg(n.iter))), b=seq(n.body))
+        elif isinstance(n, ast.While):
+            o.update(k="loop", t=cut("while " + seg(n.test)), b=seq(n.body))
+        elif isinstance(n, (ast.With, ast.AsyncWith)):
+            items = ", ".join(seg(i.context_expr) + (" as " + seg(i.optional_vars) if i.optional_vars else "") for i in n.items)
+            o.update(k="block", t=cut(("async " if c == "AsyncWith" else "") + "with " + items), b=seq(n.body))
+        elif isinstance(n, ast.Try) or c == "TryStar":
+            b, cs = seq(n.body), []
+            for h in n.handlers:
+                if not room(cs):
+                    break
+                ht = "except" + ("*" if c == "TryStar" else "") + (" " + seg(h.type) if h.type else "") + (" as " + h.name if h.name else "")
+                cs.append(clean({"t": cut(ht), "l": h.lineno, "b": seq(h.body)}))
+            if n.orelse and room(cs):
+                cs.append(clean({"t": "else", "l": kw((n.handlers[-1].end_lineno if n.handlers else n.body[-1].end_lineno), n.orelse[0].lineno, "else"), "b": seq(n.orelse)}))
+            o.update(k="try", b=b, c=cs, f=seq(n.finalbody))
+        elif c == "Match":
+            cs = []
+            for mc in n.cases:
+                if not room(cs):
+                    break
+                cs.append(clean({"t": cut("case " + seg(mc.pattern) + (" if " + seg(mc.guard) if mc.guard else "")), "l": mc.pattern.lineno, "b": seq(mc.body)}))
+            o.update(k="switch", t=cut(seg(n.subject)), c=cs)
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):  # not expanded: its first line only
+            o.update(k="s", t=cut(lines[n.lineno - 1][n.col_offset:]))
+        else:
+            o.update(k={"Raise": "throw", "Return": "return", "Break": "break", "Continue": "continue"}.get(c, "s"), t=cut(seg(n)))
+        return o
+
+    body = fn.body
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+        body = body[1:]  # docstring
+    return seq(body)
+
+
 def rng(n):
     start = min([n.lineno] + [d.lineno for d in getattr(n, "decorator_list", [])])
     return [start, n.col_offset + 1, getattr(n, "end_lineno", n.lineno) or n.lineno, (getattr(n, "end_col_offset", 0) or 0) + 1]
@@ -365,8 +444,11 @@ class Scan:
         a = node.args
         ps = [{"name": p.arg, "type": text(m, p.annotation) if p.annotation else ""} for p in a.posonlyargs + a.args + a.kwonlyargs if p.arg not in ("self", "cls")]
         anns = [{"name": dname(d), "args": {}} for d in node.decorator_list]
-        self.symbol(fid, "constructor" if node.name == "__init__" and cls else "method", parent, node,
-                    {"modifiers": vis(node.name), "annotations": anns, "params": ps, "m": complexity(node)})
+        attrs = {"modifiers": vis(node.name), "annotations": anns, "params": ps, "m": complexity(node)}
+        fl = flow(m, node)
+        if fl:
+            attrs["flow"] = fl
+        self.symbol(fid, "constructor" if node.name == "__init__" and cls else "method", parent, node, attrs)
         for d in node.decorator_list:  # @app.get("/path"), @router.post("/x"), @app.route("/x", methods=[...])
             if isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute) and d.func.attr in ROUTE_VERBS and d.args and isinstance(d.args[0], ast.Constant) and isinstance(d.args[0].value, str) and d.args[0].value.startswith("/"):
                 verbs = [ROUTE_VERBS[d.func.attr]]

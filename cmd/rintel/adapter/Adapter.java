@@ -122,6 +122,78 @@ public class Adapter {
         @Override public Void visitLambdaExpression(LambdaExpressionTree t, Void v) { scan(t.getParameters(), null); nested(t.getBody()); return null; }
     }
 
+    /** Control-flow outline of one method body as JSON: statements with their nested bodies. Lambdas and local classes stay statement text. */
+    static class Flow {
+        final CompilationUnitTree cu; final String src; final SourcePositions sp = trees.getSourcePositions();
+        int n; boolean capped;
+        Flow(CompilationUnitTree cu) {
+            this.cu = cu;
+            try { src = cu.getSourceFile().getCharContent(true).toString(); } catch (IOException e) { throw new UncheckedIOException(e); }
+        }
+        long start(Tree t) { return sp.getStartPosition(cu, t); }
+        String text(long s, long e) {
+            if (s < 0 || e < s || e > src.length()) return "";
+            String x = src.substring((int) s, (int) e).replaceAll("\\s+", " ").trim();
+            if (x.endsWith(";")) x = x.substring(0, x.length() - 1).trim();
+            return x.length() > 120 ? x.substring(0, 120) + "…" : x;
+        }
+        String text(Tree t) { return text(start(t), sp.getEndPosition(cu, t)); }
+        static Tree unparen(Tree t) { return t instanceof ParenthesizedTree p ? p.getExpression() : t; }
+        String obj(String k, Tree at, String t, String... kv) {
+            StringBuilder b = new StringBuilder("{");
+            if (k != null) b.append("\"k\":").append(Scan.q(k)).append(',');
+            b.append("\"l\":").append(cu.getLineMap().getLineNumber(start(at)));
+            if (t != null && !t.isEmpty()) b.append(",\"t\":").append(Scan.q(t));
+            for (int i = 0; i < kv.length; i += 2) if (kv[i + 1] != null && !kv[i + 1].equals("[]")) b.append(",\"").append(kv[i]).append("\":").append(kv[i + 1]);
+            return b.append('}').toString();
+        }
+        String list(List<? extends Tree> ss) {
+            StringJoiner j = new StringJoiner(",", "[", "]");
+            for (Tree s : ss) {
+                if (s instanceof EmptyStatementTree || sp.getEndPosition(cu, s) < 0) continue; // implicit super()
+                if (n >= 400) { if (!capped) j.add("{\"k\":\"s\",\"t\":\"…\"}"); capped = true; break; }
+                n++;
+                j.add(node(s));
+            }
+            return j.toString();
+        }
+        String body(Tree s) { return s == null ? "[]" : s instanceof BlockTree b ? list(b.getStatements()) : list(List.of(s)); }
+        String node(Tree s) {
+            if (s instanceof IfTree t) return obj("if", t, text(unparen(t.getCondition())), "b", body(t.getThenStatement()), "e", body(t.getElseStatement()));
+            if (s instanceof ForLoopTree t) return obj("loop", t, text(start(t), start(t.getStatement())), "b", body(t.getStatement()));
+            if (s instanceof EnhancedForLoopTree t) return obj("loop", t, text(start(t), start(t.getStatement())), "b", body(t.getStatement()));
+            if (s instanceof WhileLoopTree t) return obj("loop", t, text(start(t), start(t.getStatement())), "b", body(t.getStatement()));
+            if (s instanceof DoWhileLoopTree t) return obj("loop", t, "do … while " + text(t.getCondition()), "b", body(t.getStatement()));
+            if (s instanceof SwitchTree t) {
+                StringJoiner cs = new StringJoiner(",", "[", "]");
+                for (CaseTree c : t.getCases()) {
+                    if (n >= 400) break;
+                    n++;
+                    boolean rule = c.getCaseKind() == CaseTree.CaseKind.RULE;
+                    Tree first = rule ? c.getBody() : c.getStatements().isEmpty() ? null : c.getStatements().get(0);
+                    String label = text(start(c), first == null ? sp.getEndPosition(cu, c) : start(first)).replaceAll("\\s*(:|->)$", "");
+                    String b = !rule ? list(c.getStatements()) : first instanceof BlockTree bt ? list(bt.getStatements()) : list(List.of(first));
+                    cs.add(obj(null, c, label.startsWith("default") ? "default" : label, "b", b));
+                }
+                return obj("switch", t, text(unparen(t.getExpression())), "c", cs.toString());
+            }
+            if (s instanceof TryTree t) {
+                StringJoiner cs = new StringJoiner(",", "[", "]");
+                for (CatchTree c : t.getCatches()) {
+                    if (n >= 400) break;
+                    n++;
+                    cs.add(obj(null, c, "catch (" + text(c.getParameter()) + ")", "b", body(c.getBlock())));
+                }
+                return obj("try", t, null, "b", body(t.getBlock()), "c", cs.toString(), "f", body(t.getFinallyBlock()));
+            }
+            if (s instanceof SynchronizedTree t) return obj("block", t, text(start(t), start(t.getBlock())), "b", body(t.getBlock()));
+            if (s instanceof LabeledStatementTree t) return obj("block", t, t.getLabel() + ":", "b", body(t.getStatement()));
+            if (s instanceof BlockTree t) return obj("block", t, null, "b", list(t.getStatements()));
+            String k = s instanceof ReturnTree ? "return" : s instanceof ThrowTree ? "throw" : s instanceof BreakTree ? "break" : s instanceof ContinueTree ? "continue" : "s";
+            return obj(k, s, text(s));
+        }
+    }
+
     /**
      * a.b.Outer.Inner is ambiguous: report the longest lowercase-led prefix as the package.
      * The package existing on the classpath proves nothing: another jar may hold the same package without this class.
@@ -467,11 +539,11 @@ public class Adapter {
             return null;
         }
 
-        static String metrics(MethodTree mt) {
+        String metrics(MethodTree mt) {
             if (mt.getBody() == null || generated(mt.getModifiers())) return "";
             Complexity c = new Complexity();
             c.scan(mt.getBody(), null);
-            return ",\"m\":{\"cc\":" + c.cc + ",\"nest\":" + c.max + ",\"stmts\":" + c.stmts + "}";
+            return ",\"m\":{\"cc\":" + c.cc + ",\"nest\":" + c.max + ",\"stmts\":" + c.stmts + "},\"flow\":" + new Flow(cu).body(mt.getBody());
         }
 
         void overrides(ExecutableElement m, Tree at) {

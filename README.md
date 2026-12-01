@@ -135,7 +135,7 @@ There is no separate scan step. Every command refreshes the index when files cha
 
 ## Security and quality checks
 
-`rintel check` runs 22 rules and prints a fix under each one that fired.
+`rintel check` runs 23 rules and prints a fix under each one that fired.
 
 ```sh
 rintel check                                   # fail the build on any warning
@@ -169,13 +169,41 @@ A **warning** fails the build. A **note** is a place to review and does not.
 <details>
 <summary>Quality rules</summary>
 
-Ten **warnings**: complex, long, deeply nested or many-parameter methods; large, highly coupled or low-cohesion
-classes; package and class dependency cycles; a lower layer depending on a higher one.
+Eleven **warnings**: complex, long, deeply nested or many-parameter methods; large, highly coupled or low-cohesion
+classes; god classes (PMD's rule: complexity sum 47 or more, more than 5 fields of other classes used, under a third of
+method pairs sharing a field); package and class dependency cycles; a lower layer depending on a higher one.
 
 Four **notes**: controllers that skip the service layer, and candidates for unreferenced, test-only and untested
 code. Notes come from static relations only, so a framework, reflection or template call can make them wrong.
 
-Limits are set in [`.ri/config.json`](#configuration).
+Limits are set in [`.ri/config.json`](#configuration). Every rule belongs to a domain (security, complexity, design,
+dead-code, testing), in the JSON output and the report.
+
+</details>
+
+<details>
+<summary>Technical debt ratio and grade</summary>
+
+The last line of `rintel check` (and `debt` in its JSON) rates the whole repository's production code:
+ratio = time to fix / time to write the code anew × 100, the SQALE definition.
+
+| Grade | Ratio | What to do |
+|---|---|---|
+| S | under 3% | keep it there: reviews and the check gate are enough |
+| A | under 5% | fix the hotspots when you touch them |
+| B | under 10% | plan debt work in every sprint |
+| C | under 20% | find the causes and plan a focused cleanup |
+| D | 20% or more | structure first: split god classes, untangle packages |
+
+- **Structure**: methods and classes over the check limits, by how far over (0 at the limit, 1 at twice it) × their
+  lines × 10 minutes per line; a god class adds half its lines again. The method and the class view are averaged. A Go,
+  TypeScript or Python file is not counted as a class.
+- **Package cycles**: package pairs that depend on each other both ways, as a share of the pairs with any dependency,
+  × code lines × 10 minutes × 0.9.
+- **Other findings**: 30 minutes per warning, 10 per note, security × 1.2.
+- **Development cost**: code lines × 30 minutes.
+
+The minutes are defaults, not measurements; change them under `debt` in `.ri/config.json`.
 
 </details>
 
@@ -205,10 +233,10 @@ opens offline and can be passed around as a file.
 
 | Tab | Shows |
 |---|---|
-| Overview | packages with size, warnings and resolution rate; the package graph; most depended-on classes |
+| Overview | technical debt grade with its parts and hotspots; packages with size, warnings and resolution rate; the package graph; most depended-on classes |
 | Metrics | a treemap (area = lines, colour = highest complexity) and sortable tables |
 | Dependencies | package graph, dependency matrix, coupling per package |
-| Structure | package tree, members, and for each symbol its callers, call graph and inheritance |
+| Structure | package tree, members, and for each symbol its callers, call graph, inheritance and, for a method, its control flow as a flowchart |
 | API | endpoints with their handlers |
 | Checks | the same findings as `rintel check`, with the fix for each rule |
 | Unresolved | every place analysis could not see through |
@@ -292,12 +320,13 @@ Optional, in `.ri/config.json`. An unknown key is an error, not ignored.
     "cc": 15, "method_loc": 80, "nesting": 4, "params": 5,
     "wmc": 50, "class_loc": 500, "cbo": 14, "lcom": 1
   },
-  "disable": ["untested-class"]
+  "disable": ["untested-class"],
+  "debt": { "dev_minutes_per_loc": 30, "refactor_minutes_per_loc": 10 }
 }
 ```
 
 `exclude` leaves paths out of the analysis, `thresholds` changes the limits of the quality rules, and `disable`
-switches rules off by id.
+switches rules off by id. `debt` sets the minutes behind the technical debt ratio.
 
 ## How to read the results
 

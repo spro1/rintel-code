@@ -161,6 +161,19 @@ func writeChecks(w io.Writer, c *CheckResult) {
 		}
 	}
 	fmt.Fprintf(w, tr("\n%d rules: %d passed · %d warnings · %d notes (candidates)\n", "\n규칙 %d개: 통과 %d개 · 경고 %d건 · 참고(후보) %d건\n"), len(c.Rules), passed, c.Warnings, c.Notes)
+	if d := c.Debt; d != nil && d.DevMinutes > 0 {
+		fmt.Fprintf(w, tr("technical debt (whole repository): %.1f%% · grade %s · %s to fix, %s to write anew\n", "기술부채(저장소 전체): %.1f%% · 등급 %s · 고치는 데 %s, 새로 쓰는 데 %s\n"),
+			d.Ratio, d.Grade, hours(d.Minutes), hours(d.DevMinutes))
+	}
+}
+
+// hours prints minutes as working time: 8-hour days.
+func hours(min int) string {
+	h := float64(min) / 60
+	if h < 8 {
+		return fmt.Sprintf(tr("%.1f h", "%.1f시간"), h)
+	}
+	return fmt.Sprintf(tr("%.1f days", "%.1f일"), h/8)
 }
 
 // writeSARIF emits SARIF 2.1.0, the format code-scanning dashboards ingest.
@@ -234,6 +247,9 @@ func writeImpact(w io.Writer, r *ImpactResult, markdown bool) {
 				if x.Evidence == "heuristic" {
 					right += "  ~" + tr("inferred path", "추정 경로")
 				}
+			}
+			if x.MinTests > 1 {
+				right += fmt.Sprintf(tr("  complexity %d: at least %d test cases to run every branch", "  복잡도 %d: 모든 분기를 지나려면 테스트 케이스 최소 %d개"), x.MinTests, x.MinTests)
 			}
 			item(short(x.Symbol.ID), right)
 		}
