@@ -12,7 +12,7 @@ $ rintel impact
 Compared with HEAD: 1 files changed, 1 symbols changed, 4 affected, 3 endpoints, 13 tests reach it.
 
 Changed (1)
-  Owner.addPet(Pet)  owner/Owner.java:100
+  Owner.addPet(Pet)  owner/Owner.java:100  complexity 7: at least 7 test cases to run every branch
 
 Affected (4)
   PetController.initCreationForm(Owner,ModelMap)     1 step(s) away  owner/PetController.java:100
@@ -33,7 +33,8 @@ Tests that reach the change (13)
 
 Read it from the top:
 
-1. **Changed**: the methods and classes whose lines the diff touches.
+1. **Changed**: the methods and classes whose lines the diff touches. A changed method with branches says how many
+   test cases it takes to run every one of them (its cyclomatic complexity); compare that with the tests below.
 2. **Affected**: production code that depends on them, nearest first.
 3. **Endpoints**: the REST endpoints a request can take to reach the change. These are what to try by hand.
 4. **Tests that reach the change**: the tests to run. If this list is empty and "Affected" is not, the change is

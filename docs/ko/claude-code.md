@@ -46,6 +46,7 @@ claude plugin install rintel@rintel --scope project
 - 수정한 뒤 `/rintel:impact`, 브랜치 전체는 `/rintel:impact origin/main`
 - 보안 검토는 `/rintel:security`, 취약한 의존성까지 보려면 `/rintel:security deps`
 - "내가 바꾼 파일의 복잡한 메서드 경고를 고쳐 줘"
+- "기술부채 등급이 어떻고, 어떤 클래스부터 고치면 돼?"
 
 저장소에서 처음 질문하면 인덱스를 만드느라 몇 초 걸립니다. 그다음부터는 바뀐 파일만 다시 읽습니다.
 

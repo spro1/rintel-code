@@ -67,6 +67,12 @@ rintel report --open
 One HTML file with the package graph, metrics, a browsable structure view, endpoints and the check results. It needs
 no server and no network.
 
+- **Overview** opens with the technical debt grade: how long fixing what the checks found would take, against how
+  long writing the code anew would, and which classes hold most of it.
+- **Structure → Control flow** draws any method as a flowchart, so a long method can be read before it is opened.
+
+![Overview: technical debt grade, its parts and the size of the repository](img/overview.png)
+
 ## 5. Run the checks
 
 ```
@@ -75,10 +81,14 @@ high-coupling  3  Class coupled to many others
   fix: Depend on fewer classes: put an interface in between or move the behavior to where its data is.
   model/NamedEntity.java:30  NamedEntity is coupled to 18 classes (limit 14)
   ...
-22 rules: 18 passed · 9 warnings · 5 notes (candidates)
+23 rules: 19 passed · 9 warnings · 4 notes (candidates)
+technical debt (whole repository): 2.9% · grade S · 1.7 days to fix, 57.6 days to write anew
 ```
 
 Every rule prints how to fix what it found. `rintel check --category security` shows only the security rules.
+
+The last line grades the whole repository: S under 3%, A under 5%, B under 10%, C under 20%, D above. With
+`--format json`, `debt.hotspots` lists the methods and classes to start with.
 
 ## Next
 

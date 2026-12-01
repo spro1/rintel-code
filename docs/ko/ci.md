@@ -73,6 +73,19 @@ jobs:
 끈 규칙이 있으면 `rintel check`가 출력 끝에 알려 줍니다. 꺼진 게이트가 통과한 게이트처럼 보이지 않게 하기
 위해서입니다. 이 파일의 변경은 코드처럼 리뷰하세요.
 
+## 기술부채 등급 추적
+
+`rintel check`는 마지막에 저장소의 기술부채 비율과 등급(S~D)을 출력합니다. 그 자체로 빌드를 실패시키지는 않으니,
+추세를 보려면 기록해 두세요. 예를 들어 job 요약에 남기려면:
+
+```yaml
+      - if: always()
+        run: rintel check --fail-on never | tail -1 >> "$GITHUB_STEP_SUMMARY"
+```
+
+`rintel check --format json`의 `debt`에 구성 요소가 있고, `debt.hotspots`가 먼저 고칠 메서드와 클래스를 알려 줍니다.
+줄당 시간 가정은 `.ri/config.json`의 `debt`에서 바꿉니다.
+
 ## CI에서 보안 규칙
 
 ```sh

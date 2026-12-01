@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://spro1.github.io/rintel-code/">Website</a> ·
   <a href="https://spro1.github.io/rintel-code/demo/petclinic.html">Live demo report</a> ·
+  <a href="https://spro1.github.io/rintel-code/demo/rintel.html">rintel on rintel</a> ·
   <a href="docs/README.md">Guides</a> ·
   English · <a href="README.ko.md">한국어</a>
 </p>
@@ -49,6 +50,7 @@ OwnerRepository.findById(Integer)                    owner/OwnerRepository.java:
 - [Configuration](#configuration)
 - [How to read the results](#how-to-read-the-results)
 - [Scope and limits](#scope-and-limits)
+- [rintel on rintel](#rintel-on-rintel)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 
@@ -232,7 +234,9 @@ version that fixes it.
 `rintel report --open` writes one static HTML file with no external references and no third-party JavaScript. It
 opens offline and can be passed around as a file.
 
-![Dependencies view: package graph and dependency matrix](docs/img/dependencies.png)
+![Overview: technical debt grade, its parts and the size of the repository](docs/img/overview.png)
+
+![Control flow of a method drawn as a flowchart](docs/img/flow.png)
 
 | Tab | Shows |
 |---|---|
@@ -245,7 +249,8 @@ opens offline and can be passed around as a file.
 | Unresolved | every place analysis could not see through |
 
 `--source` also embeds the source code and adds a Source tab. It is off by default because the report then contains
-the code itself. Symbol names and file paths are always in the report, so check before sharing it outside.
+the code itself. Symbol names, file paths and the statements of each method's control flow (string values hidden) are always in the
+report, so check before sharing it outside.
 
 ## Use it from a coding agent
 
@@ -431,6 +436,28 @@ top-level declarations of one file, and a "package" is a Go package or a directo
 - **Platforms**: developed and tested on macOS; CI runs on Linux. Windows is untested.
 
 </details>
+
+## rintel on rintel
+
+rintel checks its own repository: the Go core and the Java, TypeScript and Python adapters. Its
+[self-analysis report](https://spro1.github.io/rintel-code/demo/rintel.html) is published next to the demo.
+
+The technical debt grade was added in this release, and its first run on rintel itself found what it was built to
+find: a handful of functions with hundreds of lines and complexity over 100. Splitting them, with every step compared
+against the previous binary so no output changed, moved the grade like this:
+
+| Step | Debt ratio | Grade | To fix | Warnings |
+|---|---|---|---|---|
+| First run | 5.6% | B | 30 days | 167 |
+| CLI, scan, enrichment, metrics and checks split | 3.5% | A | 20 days | – |
+| Adapters split, the Java adapter into focused classes | 2.3% | S | 13.5 days | 132 |
+| Everything over the limits split | 0.4% | S | 2.4 days | – |
+| Untested code tested, rules made more precise | 0.1% | S | 3.4 hours | 40 |
+
+The last step was not only refactoring. The `untested-class` notes it raised led to a test that calls every MCP tool
+and to unit tests for each adapter in its own language, and to two rule changes: a class counts as tested when a test
+reaches it through calls, and Go source files no longer form class cycles. What remains is listed in the report:
+mostly large files, which the grade does not count, and two cycles that are the design (a graph's nodes and edges).
 
 ## Roadmap
 

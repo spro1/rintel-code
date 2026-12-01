@@ -883,7 +883,7 @@ function flowChart(flow) {
       out.push(ln([[ax, y + head.h], [ax, y + bt]], !b.empty), txt(ax + 4, y + head.h + 14, L("repeat", "반복"), "lb"));
       b.draw(ax - b.cx, y + bt, out);
       if (b.open) out.push(ln([[ax, y + bb], [ax, y + bb + 10], [x + 5, y + bb + 10], [x + 5, my], [ax - head.cx, my]], 1));
-      out.push(ln([[ax - head.cx + head.w, my], [x + w - 5, my], [x + w - 5, y + h], [ax, y + h]]), txt(x + w - 4, my - 4, L("done", "끝"), "lb"));
+      out.push(ln([[ax - head.cx + head.w, my], [x + w - 5, my], [x + w - 5, y + h], [ax, y + h]]), sv("text", { x: x + w - 9, y: my - 4, class: "lb", "text-anchor": "end" }, L("done", "끝")));
     } };
   };
   function node(n) {

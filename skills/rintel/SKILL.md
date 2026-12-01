@@ -45,6 +45,8 @@ repository and uses no network, except `check --vulns`.
 | Only what this branch touched | `rintel check --changed-since origin/main` |
 | Known vulnerabilities in dependencies | `rintel check --vulns` (ask first: sends package names and versions to osv.dev) |
 | Most complex or most coupled code | `rintel metrics method --top 20`, `rintel metrics class --top 20` |
+| How much technical debt, and where to start | `rintel check --format json`: `debt` has the ratio, the grade (S to D) and `hotspots` |
+| A method's control flow, drawn | `rintel report --open`, then Structure → the method → Control flow |
 | Package structure and cycles | `rintel deps` |
 | How much could analysis see? | `rintel stats` |
 

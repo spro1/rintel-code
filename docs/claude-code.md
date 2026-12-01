@@ -46,6 +46,7 @@ claude plugin install rintel@rintel --scope project
 - `/rintel:impact` after editing, or `/rintel:impact origin/main` for a branch
 - `/rintel:security` for a security review; `/rintel:security deps` to include vulnerable dependencies
 - "Fix the complex-method warnings in the files I changed"
+- "What is our technical debt grade, and which classes should we fix first?"
 
 The first question in a repository builds the index, which takes a few seconds; after that only changed files are
 re-read.

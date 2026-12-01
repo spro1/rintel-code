@@ -12,7 +12,7 @@ $ rintel impact
 HEAD 대비: 파일 1개 변경, 심볼 1개 변경, 영향받는 심볼 4개, 엔드포인트 3개, 닿는 테스트 13개.
 
 변경된 심볼 (1)
-  Owner.addPet(Pet)  owner/Owner.java:100
+  Owner.addPet(Pet)  owner/Owner.java:100  복잡도 7: 모든 분기를 지나려면 테스트 케이스 최소 7개
 
 영향받는 심볼 (4)
   PetController.initCreationForm(Owner,ModelMap)     1단계  owner/PetController.java:100

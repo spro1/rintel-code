@@ -40,6 +40,7 @@ footer { border-top: 1px solid var(--line); margin-top: 80px; color: var(--muted
   <strong>rintel</strong>
   <nav>
     <a href="demo/petclinic.html">보고서 직접 보기</a>
+    <a href="demo/rintel.html">자기 분석</a>
     <a href="https://github.com/spro1/rintel-code/tree/main/docs#readme">가이드</a>
     <a href="https://github.com/spro1/rintel-code">GitHub</a>
     <a href="index.html">English</a>
@@ -65,11 +66,29 @@ rintel report --open</code></pre>
   <p>터미널, CI, 코딩 에이전트에서 씁니다. 추정이라고 표시되지 않은 답은 모두 정적 분석으로 확인한 사실입니다.</p>
   <div class="scroll"><table>
     <tr><th>질문</th><th>명령</th></tr>
-    <tr><td>누가 이걸 호출하나?</td><td><code>rintel callers UserService.createUser</code></td></tr><tr><td>이 타입이나 필드는 어디서 쓰이나?</td><td><code>rintel refs UserDto</code></td></tr><tr><td>내 변경이 어디에 영향을 주나? 어떤 테스트를 돌려야 하나?</td><td><code>rintel impact --base origin/main</code></td></tr><tr><td>REST 엔드포인트는 뭐가 있고 무엇이 처리하나?</td><td><code>rintel api</code></td></tr><tr><td>보안이나 구조에 문제가 있나?</td><td><code>rintel check</code></td></tr><tr><td>의존성에 알려진 취약점이 있나?</td><td><code>rintel check --vulns</code></td></tr><tr><td>복잡한 곳은 어디인가?</td><td><code>rintel metrics method --top 20</code></td></tr><tr><td>패키지들은 서로 어떻게 의존하나?</td><td><code>rintel deps</code></td></tr>
+    <tr><td>누가 이걸 호출하나?</td><td><code>rintel callers UserService.createUser</code></td></tr><tr><td>이 타입이나 필드는 어디서 쓰이나?</td><td><code>rintel refs UserDto</code></td></tr><tr><td>내 변경이 어디에 영향을 주나? 어떤 테스트를 돌려야 하나?</td><td><code>rintel impact --base origin/main</code></td></tr><tr><td>REST 엔드포인트는 뭐가 있고 무엇이 처리하나?</td><td><code>rintel api</code></td></tr><tr><td>보안이나 구조에 문제가 있나?</td><td><code>rintel check</code></td></tr><tr><td>의존성에 알려진 취약점이 있나?</td><td><code>rintel check --vulns</code></td></tr><tr><td>복잡한 곳은 어디인가?</td><td><code>rintel metrics method --top 20</code></td></tr><tr><td>패키지들은 서로 어떻게 의존하나?</td><td><code>rintel deps</code></td></tr><tr><td>기술부채는 얼마나 되고, 어디부터 고쳐야 하나?</td><td><code>rintel check</code></td></tr>
   </table></div>
 
   <h2>무엇이 다른가</h2>
-  <div class="grid"><div><h3>로컬에서만 돌고, 아무것도 실행하지 않습니다</h3><p>소스는 PC 밖으로 나가지 않고, 저장소의 빌드 도구·어노테이션 프로세서·패키지 스크립트를 실행하지 않고, 심볼릭 링크를 따라가지 않습니다. 신뢰할 수 없는 코드에 돌릴 수 있도록 만들었습니다.</p></div><div><h3>모든 답에 근거가 붙습니다</h3><p>사실에는 표시가 없습니다. 추정에는 사용한 규칙 이름이 붙습니다. 분석이 보지 못한 곳은 사유와 함께 기록하므로 &quot;없음&quot;과 &quot;못 봄&quot;을 혼동하지 않습니다.</p></div><div><h3>발견 항목마다 수정 방법이 있습니다</h3><p>보안·품질 규칙 22개. 해당하는 CWE 번호와 무엇을 바꿔야 하는지를 함께 알려 줍니다.</p></div><div><h3>인덱스 하나, 쓰는 방법 셋</h3><p>명령어, 코딩 에이전트용 MCP 서버와 스킬, 오프라인에서 열리는 HTML 보고서 한 장.</p></div></div>
+  <div class="grid"><div><h3>로컬에서만 돌고, 아무것도 실행하지 않습니다</h3><p>소스는 PC 밖으로 나가지 않고, 저장소의 빌드 도구·어노테이션 프로세서·패키지 스크립트를 실행하지 않고, 심볼릭 링크를 따라가지 않습니다. 신뢰할 수 없는 코드에 돌릴 수 있도록 만들었습니다.</p></div><div><h3>모든 답에 근거가 붙습니다</h3><p>사실에는 표시가 없습니다. 추정에는 사용한 규칙 이름이 붙습니다. 분석이 보지 못한 곳은 사유와 함께 기록하므로 &quot;없음&quot;과 &quot;못 봄&quot;을 혼동하지 않습니다.</p></div><div><h3>발견 항목마다 수정 방법이 있습니다</h3><p>보안·품질 규칙 23개. 해당하는 CWE 번호와 무엇을 바꿔야 하는지를 함께 알려 줍니다.</p></div><div><h3>등급으로 보는 기술부채</h3><p>발견 항목을 고치는 시간을 코드를 새로 쓰는 시간과 비교해 S~D 등급 하나로 보여 주고, 부채가 몰린 클래스를 짚어 줍니다.</p></div><div><h3>메서드마다 순서도</h3><p>Java·Go·TypeScript·Python 어느 메서드든 제어 흐름을 순서도로 그려서, 긴 메서드도 열기 전에 흐름부터 볼 수 있습니다.</p></div><div><h3>인덱스 하나, 쓰는 방법 셋</h3><p>명령어, 코딩 에이전트용 MCP 서버와 스킬, 오프라인에서 열리는 HTML 보고서 한 장.</p></div></div>
+
+  <h2>보고서 안에서</h2>
+  <p>오프라인에서 열리는 HTML 파일 하나입니다. 두 그림 모두 라이브 보고서 화면입니다.</p>
+  <div class="grid">
+    <figure><a href="demo/petclinic.html#overview"><img class="shot" src="img/overview.png" alt="보고서 개요: 기술부채 등급 S, 2.91%, 등급 척도와 저장소 규모" width="1440" height="760" loading="lazy"></a><figcaption>개요: 기술부채 등급과 그 구성, 등급 척도에서의 위치.</figcaption></figure>
+    <figure><a href="demo/petclinic.html"><img class="shot" src="img/flow.png" alt="Owner.addPet의 제어 흐름을 조건과 반복문이 있는 순서도로 그린 화면" width="1440" height="760" loading="lazy"></a><figcaption>메서드의 제어 흐름과, 모든 분기를 지나는 데 필요한 테스트 수.</figcaption></figure>
+  </div>
+
+  <h2>rintel로 rintel 분석하기</h2>
+  <p>rintel은 자기 코드를 스스로 점검합니다. 처음 기술부채 등급은 B였고, 지적된 함수를 단계마다 이전 바이너리와 출력을 비교하며 나누고 테스트가 닿지 않던 코드에 테스트를 붙여 S가 됐습니다.</p>
+  <div class="scroll"><table>
+    <tr><th>단계</th><th>부채 비율</th><th>등급</th><th>고치는 데</th></tr>
+    <tr><td>첫 측정</td><td>5.6%</td><td>B</td><td>30일</td></tr>
+    <tr><td>가장 큰 함수들 분리</td><td>3.5%</td><td>A</td><td>20일</td></tr>
+    <tr><td>어댑터 분리</td><td>2.3%</td><td>S</td><td>13.5일</td></tr>
+    <tr><td>테스트 추가, 룰 정밀화</td><td>0.1%</td><td>S</td><td>3.4시간</td></tr>
+  </table></div>
+  <p style="margin-top:12px"><a href="demo/rintel.html">rintel 자기 분석 보고서 열기</a></p>
 
   <h2>변경 하나를 설명하면</h2>
   <p>명령 하나로 diff가 그것에 의존하는 코드, 거기에 닿는 엔드포인트, 돌려야 할 테스트로 바뀝니다.</p>
@@ -77,7 +96,7 @@ rintel report --open</code></pre>
 Compared with HEAD: 1 files changed, 1 symbols changed, 4 affected, 3 endpoints, 13 tests reach it.
 
 Changed (1)
-  Owner.addPet(Pet)  owner/Owner.java:100
+  Owner.addPet(Pet)  owner/Owner.java:100  complexity 7: at least 7 test cases to run every branch
 
 Affected (4)
   PetController.initCreationForm(Owner,ModelMap)     1 step(s) away
@@ -101,6 +120,6 @@ Tests that reach the change (13)
   <h2>지원 언어</h2>
   <p>Java(Spring, Lombok), Go, TypeScript·JavaScript(React, Vue), Python. 각 언어를 그 언어의 도구로 해석합니다: JDK, Go 툴체인, Node.js와 내장 TypeScript 컴파일러, python3.</p>
 </main>
-<footer><div class="wrap">Apache-2.0. 데모 보고서는 <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a>(Apache-2.0)을 분석한 것으로, 심볼 이름과 파일 경로만 담고 소스 코드는 없습니다.</div></footer>
+<footer><div class="wrap">Apache-2.0. 데모 보고서는 <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a>(Apache-2.0)을 분석한 것으로, 심볼 이름, 파일 경로, 그리고 문자열 값을 가린 메서드별 제어 흐름 문장을 담으며 소스 파일 자체는 없습니다.</div></footer>
 </body>
 </html>

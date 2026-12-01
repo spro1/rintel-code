@@ -73,6 +73,19 @@ Limits and switches live in `.ri/config.json`, committed with the code:
 When rules are switched off, `rintel check` says so at the end of its output, so a disabled gate does not look like a
 passed one. Review changes to this file like code.
 
+## Track the technical debt grade
+
+`rintel check` ends with the repository's technical debt ratio and grade (S to D). It does not fail the build on its
+own; record it to see the trend, for example as a job summary:
+
+```yaml
+      - if: always()
+        run: rintel check --fail-on never | tail -1 >> "$GITHUB_STEP_SUMMARY"
+```
+
+`rintel check --format json` has the parts behind it in `debt`, and `debt.hotspots` names the methods and classes to
+fix first. The minutes per line it assumes are set under `debt` in `.ri/config.json`.
+
 ## Security rules in CI
 
 ```sh

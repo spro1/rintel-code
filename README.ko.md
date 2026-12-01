@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://spro1.github.io/rintel-code/ko.html">소개 페이지</a> ·
   <a href="https://spro1.github.io/rintel-code/demo/petclinic.html">데모 보고서</a> ·
+  <a href="https://spro1.github.io/rintel-code/demo/rintel.html">자기 분석 보고서</a> ·
   <a href="docs/README.md">가이드</a> ·
   <a href="README.md">English</a> · 한국어
 </p>
@@ -49,6 +50,7 @@ OwnerRepository.findById(Integer)                    owner/OwnerRepository.java:
 - [설정](#설정)
 - [결과 읽는 법](#결과-읽는-법)
 - [분석 범위와 한계](#분석-범위와-한계)
+- [rintel로 rintel 분석하기](#rintel로-rintel-분석하기)
 - [로드맵](#로드맵)
 - [기여](#기여)
 
@@ -227,7 +229,9 @@ rintel impact --base origin/main --format md   # PR 코멘트용
 `rintel report --open`은 정적 HTML 파일 하나를 만듭니다. 외부 리소스와 외부 JavaScript를 쓰지 않아 오프라인에서
 열리고, 파일 그대로 전달할 수 있습니다. 화면 안에서 영어/한국어를 바꿀 수 있습니다.
 
-![의존성 화면: 패키지 그래프와 의존성 매트릭스](docs/img/dependencies.png)
+![개요: 기술부채 등급과 구성, 저장소 규모](docs/img/overview.png)
+
+![메서드의 제어 흐름을 그린 순서도](docs/img/flow.png)
 
 | 탭 | 보여 주는 것 |
 |---|---|
@@ -240,7 +244,7 @@ rintel impact --base origin/main --format md   # PR 코멘트용
 | 미해석 | 분석이 해석하지 못한 모든 지점 |
 
 `--source`를 주면 소스 코드도 함께 담아 소스 탭이 생깁니다. 보고서에 코드 본문이 들어가므로 기본은 꺼져 있습니다.
-심볼 이름과 파일 경로는 항상 들어가므로 외부에 공유하기 전에 확인하세요.
+심볼 이름, 파일 경로, 문자열 값을 가린 메서드별 제어 흐름 문장은 항상 들어가므로 외부에 공유하기 전에 확인하세요.
 
 ## 코딩 에이전트에서 쓰기
 
@@ -422,6 +426,28 @@ Lombok과 컴파일러가 만든 멤버는 제외합니다. Java 밖에서 "클�
 - **플랫폼**: macOS에서 개발·검증했고 CI는 Linux에서 돕니다. Windows는 검증하지 않았습니다.
 
 </details>
+
+## rintel로 rintel 분석하기
+
+rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·TypeScript·Python 어댑터가 대상이며,
+[자기 분석 보고서](https://spro1.github.io/rintel-code/demo/rintel.html)를 데모 옆에 공개합니다.
+
+기술부채 등급은 이번 릴리스에 들어갔고, rintel 자신에게 처음 돌렸을 때 만든 목적대로의 문제를 찾았습니다. 수백 줄에
+복잡도가 100을 넘는 함수 몇 개입니다. 단계마다 이전 바이너리와 출력을 비교해 결과가 바뀌지 않게 하면서 나눴고, 등급은
+이렇게 바뀌었습니다.
+
+| 단계 | 부채 비율 | 등급 | 고치는 데 | 경고 |
+|---|---|---|---|---|
+| 첫 측정 | 5.6% | B | 30일 | 167 |
+| CLI·스캔·추론·지표·점검 함수 분리 | 3.5% | A | 20일 | – |
+| 어댑터 분리, Java 어댑터는 역할별 클래스로 | 2.3% | S | 13.5일 | 132 |
+| 기준을 넘는 함수 모두 분리 | 0.4% | S | 2.4일 | – |
+| 테스트되지 않은 코드에 테스트 추가, 룰 정밀화 | 0.1% | S | 3.4시간 | 40 |
+
+마지막 단계는 리팩터링만이 아니었습니다. `untested-class` 참고가 계기가 되어 MCP 도구 전체를 호출하는 테스트와 어댑터별
+자기 언어 단위 테스트를 추가했고, 룰 두 개를 고쳤습니다: 테스트가 호출을 따라 닿으면 테스트된 클래스로 보고, Go 소스
+파일끼리는 클래스 순환으로 세지 않습니다. 남은 항목은 보고서에 있습니다. 대부분 등급 계산에 들어가지 않는 큰 파일이고,
+순환 두 개는 설계 그대로입니다(그래프의 노드와 간선).
 
 ## 로드맵
 

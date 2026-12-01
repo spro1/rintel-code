@@ -18,7 +18,8 @@ argument-hint: "[base revision, e.g. origin/main]"
    With the MCP server, `analyze_impact` returns the same data.
 2. If nothing changed, say so and stop.
 3. Report, shortest first:
-   - **Changed**: the symbols the diff touches.
+   - **Changed**: the symbols the diff touches. For a changed method, `min_tests` is the fewest test cases that run
+     every branch; compare it with the tests that reach the change.
    - **Affected**: production code that depends on them, grouped by how far away it is. Name the ones whose
      behavior the change can alter; do not list all of them when there are dozens, give the count and the closest.
    - **Endpoints**: the REST endpoints that reach the change, with method and path.

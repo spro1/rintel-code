@@ -40,6 +40,7 @@ footer { border-top: 1px solid var(--line); margin-top: 80px; color: var(--muted
   <strong>rintel</strong>
   <nav>
     <a href="demo/petclinic.html">Live report</a>
+    <a href="demo/rintel.html">rintel on rintel</a>
     <a href="https://github.com/spro1/rintel-code/tree/main/docs#readme">Guides</a>
     <a href="https://github.com/spro1/rintel-code">GitHub</a>
     <a href="ko.html">한국어</a>
@@ -65,11 +66,29 @@ rintel report --open</code></pre>
   <p>From the terminal, in CI, or through a coding agent. Every answer is a fact from static analysis unless it is marked as inferred.</p>
   <div class="scroll"><table>
     <tr><th>Question</th><th>Command</th></tr>
-    <tr><td>Who calls this?</td><td><code>rintel callers UserService.createUser</code></td></tr><tr><td>Where is this type or field used?</td><td><code>rintel refs UserDto</code></td></tr><tr><td>What does my change affect? Which tests should I run?</td><td><code>rintel impact --base origin/main</code></td></tr><tr><td>Which REST endpoints exist, and what handles them?</td><td><code>rintel api</code></td></tr><tr><td>Is anything insecure or badly structured?</td><td><code>rintel check</code></td></tr><tr><td>Do my dependencies have known vulnerabilities?</td><td><code>rintel check --vulns</code></td></tr><tr><td>Where is the complexity?</td><td><code>rintel metrics method --top 20</code></td></tr><tr><td>How do the packages depend on each other?</td><td><code>rintel deps</code></td></tr>
+    <tr><td>Who calls this?</td><td><code>rintel callers UserService.createUser</code></td></tr><tr><td>Where is this type or field used?</td><td><code>rintel refs UserDto</code></td></tr><tr><td>What does my change affect? Which tests should I run?</td><td><code>rintel impact --base origin/main</code></td></tr><tr><td>Which REST endpoints exist, and what handles them?</td><td><code>rintel api</code></td></tr><tr><td>Is anything insecure or badly structured?</td><td><code>rintel check</code></td></tr><tr><td>Do my dependencies have known vulnerabilities?</td><td><code>rintel check --vulns</code></td></tr><tr><td>Where is the complexity?</td><td><code>rintel metrics method --top 20</code></td></tr><tr><td>How do the packages depend on each other?</td><td><code>rintel deps</code></td></tr><tr><td>How much technical debt is there, and where should we start?</td><td><code>rintel check</code></td></tr>
   </table></div>
 
   <h2>Why it is different</h2>
-  <div class="grid"><div><h3>Local and inert</h3><p>Nothing leaves the machine and nothing from the repository runs: no build tool, no annotation processor, no package scripts, and symbolic links are not followed. It is built to be pointed at code you do not trust.</p></div><div><h3>Evidence on every answer</h3><p>Facts are unmarked. A guess names the rule that made it. What analysis could not see is recorded with a reason, so an empty answer is never mistaken for a blind spot.</p></div><div><h3>Findings come with a fix</h3><p>22 security and quality rules, each with a CWE id where one applies and a plain statement of what to change.</p></div><div><h3>One index, three ways in</h3><p>A command line, an MCP server with skills for coding agents, and a self-contained HTML report that opens offline.</p></div></div>
+  <div class="grid"><div><h3>Local and inert</h3><p>Nothing leaves the machine and nothing from the repository runs: no build tool, no annotation processor, no package scripts, and symbolic links are not followed. It is built to be pointed at code you do not trust.</p></div><div><h3>Evidence on every answer</h3><p>Facts are unmarked. A guess names the rule that made it. What analysis could not see is recorded with a reason, so an empty answer is never mistaken for a blind spot.</p></div><div><h3>Findings come with a fix</h3><p>23 security and quality rules, each with a CWE id where one applies and a plain statement of what to change.</p></div><div><h3>Debt you can grade</h3><p>The findings become one number, the time to fix them against the time to write the code anew, graded S to D, with the classes that hold most of it.</p></div><div><h3>Every method as a flowchart</h3><p>The report draws the control flow of any method in Java, Go, TypeScript or Python, so a long method can be read before it is opened.</p></div><div><h3>One index, three ways in</h3><p>A command line, an MCP server with skills for coding agents, and a self-contained HTML report that opens offline.</p></div></div>
+
+  <h2>Inside the report</h2>
+  <p>One HTML file that opens offline. Both pictures are from the live report.</p>
+  <div class="grid">
+    <figure><a href="demo/petclinic.html#overview"><img class="shot" src="img/overview.png" alt="Report overview: technical debt grade S at 2.91%, its scale and the size of the repository" width="1440" height="760" loading="lazy"></a><figcaption>The overview: the technical debt grade, what it is made of, and where it sits.</figcaption></figure>
+    <figure><a href="demo/petclinic.html"><img class="shot" src="img/flow.png" alt="Control flow of Owner.addPet drawn as a flowchart with conditions and a loop" width="1440" height="760" loading="lazy"></a><figcaption>A method's control flow, next to how many tests it takes to run every branch.</figcaption></figure>
+  </div>
+
+  <h2>rintel on rintel</h2>
+  <p>rintel checks its own code. Its first technical debt grade was a B; splitting the functions it flagged, with every step compared against the previous binary, and testing what it showed as untested took it to an S.</p>
+  <div class="scroll"><table>
+    <tr><th>Step</th><th>Debt ratio</th><th>Grade</th><th>To fix</th></tr>
+    <tr><td>First run</td><td>5.6%</td><td>B</td><td>30 days</td></tr>
+    <tr><td>Largest functions split</td><td>3.5%</td><td>A</td><td>20 days</td></tr>
+    <tr><td>Adapters split</td><td>2.3%</td><td>S</td><td>13.5 days</td></tr>
+    <tr><td>Untested code tested, rules made more precise</td><td>0.1%</td><td>S</td><td>3.4 hours</td></tr>
+  </table></div>
+  <p style="margin-top:12px"><a href="demo/rintel.html">Open rintel's own report</a></p>
 
   <h2>A change, explained</h2>
   <p>One command turns a diff into the code that depends on it, the endpoints that reach it, and the tests to run.</p>
@@ -77,7 +96,7 @@ rintel report --open</code></pre>
 Compared with HEAD: 1 files changed, 1 symbols changed, 4 affected, 3 endpoints, 13 tests reach it.
 
 Changed (1)
-  Owner.addPet(Pet)  owner/Owner.java:100
+  Owner.addPet(Pet)  owner/Owner.java:100  complexity 7: at least 7 test cases to run every branch
 
 Affected (4)
   PetController.initCreationForm(Owner,ModelMap)     1 step(s) away
@@ -101,6 +120,6 @@ Tests that reach the change (13)
   <h2>Languages</h2>
   <p>Java (Spring, Lombok), Go, TypeScript and JavaScript (React, Vue), and Python. Each is resolved with its own toolchain: a JDK, the Go toolchain, Node.js with a bundled TypeScript compiler, and python3.</p>
 </main>
-<footer><div class="wrap">Apache-2.0. The demo report analyzes <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a> (Apache-2.0); it contains symbol names and file paths, no source code.</div></footer>
+<footer><div class="wrap">Apache-2.0. The demo report analyzes <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a> (Apache-2.0); it contains symbol names, file paths and the statements of each method's control flow with string values hidden, not the source files.</div></footer>
 </body>
 </html>
