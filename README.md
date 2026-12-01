@@ -558,12 +558,14 @@ against the previous binary so no output changed, moved the grade like this:
 | Everything over the limits split | 0.4% | S | 2.4 days | – |
 | Untested code tested, rules made more precise | 0.1% | S | 3.4 hours | 40 |
 | Eight languages added through tree-sitter | 0.3% | S | 1.9 days | – |
+| Kotlin and C# at compiler level | 0.6% | S | 5.1 days | – |
 
 The last step was not only refactoring. The `untested-class` notes it raised led to a test that calls every MCP tool
 and to unit tests for each adapter in its own language, and to two rule changes: a class counts as tested when a test
 reaches it through calls, and Go source files no longer form class cycles. What remains is listed in the report:
 mostly large files, which the grade does not count, and two cycles that are the design (a graph's nodes and edges). The tree-sitter adapter added after that brought its
-own hotspots (call resolution, the flow builder), which are the next to split.
+own hotspots (call resolution, the flow builder), and the Kotlin and C# compiler adapters are each one large class,
+as the Java adapter was before it was split: they are the next to split.
 
 ## Roadmap
 
