@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rintel: Repository Intelligence</title>
-<meta name="description" content="누가 무엇을 호출하는지, 변경이 무엇에 영향을 주는지, 무엇을 고쳐야 하는지 답하는 정적 분석 도구. Java, Go, TypeScript/JavaScript, Python 지원.">
+<meta name="description" content="누가 무엇을 호출하는지, 변경이 무엇에 영향을 주는지, 무엇을 고쳐야 하는지 답하는 정적 분석 도구. Java, Go, TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 지원.">
 <style>
 :root { --bg:#fff; --alt:#f6f7f9; --ink:#1b1f24; --muted:#4f5861; --line:#c9cdd3; --link:#0f47ad; --code:#f3f4f6; }
 @media (prefers-color-scheme: dark) { :root { --bg:#15171a; --alt:#1b1e22; --ink:#eceef1; --muted:#aab2bc; --line:#3d434a; --link:#93baff; --code:#1e2125; } }
@@ -118,7 +118,8 @@ Tests that reach the change (13)
   <ul class="plain"><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/getting-started.md">시작하기</a>: 설치, 첫 스캔, 첫 답</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/code-review.md">변경 검토</a>: 영향 범위, 돌릴 테스트, 안전한 삭제</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/ci.md">CI에서 쓰기</a>: 품질·보안 게이트, SARIF</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ko/claude-code.md">Claude Code에서 쓰기</a>: 플러그인, 스킬, MCP 서버</li></ul>
 
   <h2>지원 언어</h2>
-  <p>Java(Spring, Lombok), Go, TypeScript·JavaScript(React, Vue), Python. 각 언어를 그 언어의 도구로 해석합니다: JDK, Go 툴체인, Node.js와 내장 TypeScript 컴파일러, python3.</p>
+  <p>Java(Spring, Lombok), Go, TypeScript·JavaScript(React, Vue), Python은 각 언어의 도구로 해석합니다: JDK, Go 툴체인, Node.js와 내장 TypeScript 컴파일러, python3.</p>
+  <p>Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala는 내장 tree-sitter로 구문을 읽습니다. 이름은 선언, import, 선언된 타입으로 해석하고, 타입 검사기만 확정할 수 있는 호출은 추정으로 표시합니다. 오픈소스 프로젝트 8개에서 저장소 안 호출의 95.6~100%가 해석됐습니다. <a href="https://github.com/spro1/rintel-code/blob/main/README.ko.md#지원-언어">README의 표</a>를 참고하세요.</p>
 </main>
 <footer><div class="wrap">Apache-2.0. 데모 보고서는 <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a>(Apache-2.0)을 분석한 것으로, 심볼 이름, 파일 경로, 그리고 문자열 값을 가린 메서드별 제어 흐름 문장을 담으며 소스 파일 자체는 없습니다.</div></footer>
 </body>

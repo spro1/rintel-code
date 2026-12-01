@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>rintel: Repository Intelligence</title>
-<meta name="description" content="Static analysis that answers who calls what, what a change affects and what to fix, for Java, Go, TypeScript/JavaScript and Python.">
+<meta name="description" content="Static analysis that answers who calls what, what a change affects and what to fix, for Java, Go, TypeScript/JavaScript, Python, Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala.">
 <style>
 :root { --bg:#fff; --alt:#f6f7f9; --ink:#1b1f24; --muted:#4f5861; --line:#c9cdd3; --link:#0f47ad; --code:#f3f4f6; }
 @media (prefers-color-scheme: dark) { :root { --bg:#15171a; --alt:#1b1e22; --ink:#eceef1; --muted:#aab2bc; --line:#3d434a; --link:#93baff; --code:#1e2125; } }
@@ -118,7 +118,8 @@ Tests that reach the change (13)
   <ul class="plain"><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/getting-started.md">Getting started</a>: install, first scan, first answers</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/code-review.md">Review a change</a>: impact, tests to run, safe deletion</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/ci.md">Use it in CI</a>: a quality and security gate, SARIF</li><li><a href="https://github.com/spro1/rintel-code/blob/main/docs/claude-code.md">Use it from Claude Code</a>: the plugin, skills and MCP server</li></ul>
 
   <h2>Languages</h2>
-  <p>Java (Spring, Lombok), Go, TypeScript and JavaScript (React, Vue), and Python. Each is resolved with its own toolchain: a JDK, the Go toolchain, Node.js with a bundled TypeScript compiler, and python3.</p>
+  <p>Java (Spring, Lombok), Go, TypeScript and JavaScript (React, Vue), and Python, each resolved with its own toolchain: a JDK, the Go toolchain, Node.js with a bundled TypeScript compiler, and python3.</p>
+  <p>Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala, read from their syntax with a bundled tree-sitter: names resolve through declarations, imports and declared types, and calls that only a type checker could pin down are marked as inferred. Measured on eight open-source projects, 95.6% to 100% of repository calls resolve; see the <a href="https://github.com/spro1/rintel-code#languages">table in the README</a>.</p>
 </main>
 <footer><div class="wrap">Apache-2.0. The demo report analyzes <a href="https://github.com/spring-projects/spring-petclinic">spring-petclinic</a> (Apache-2.0); it contains symbol names, file paths and the statements of each method's control flow with string values hidden, not the source files.</div></footer>
 </body>
