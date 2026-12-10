@@ -17,7 +17,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4; the TypeScript adapter runs on Node with the bundled compiler
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v4; the TypeScript adapter runs on Node with the bundled compiler
         with:
           node-version: "22" # 20 reached end of life in April 2026
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
