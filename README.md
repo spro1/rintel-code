@@ -79,7 +79,7 @@ curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_dar
 sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 ```
 
-With Go 1.27.4+: `go install github.com/spro1/rintel-code/cmd/rintel@latest`. From source:
+With Go 1.27.5+: `go install github.com/spro1/rintel-code/cmd/rintel@latest`. From source:
 `git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
 [docs/install.md](docs/install.md) has every system, checksum verification, and the setup of each language.
 

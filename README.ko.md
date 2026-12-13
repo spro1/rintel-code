@@ -78,7 +78,7 @@ curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_dar
 sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 ```
 
-Go 1.27.4 이상이 있으면 `go install github.com/spro1/rintel-code/cmd/rintel@latest`, 소스에서는
+Go 1.27.5 이상이 있으면 `go install github.com/spro1/rintel-code/cmd/rintel@latest`, 소스에서는
 `git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
 시스템별 설치, 체크섬 확인, 언어별 준비는 [docs/ko/install.md](docs/ko/install.md)에 있습니다.
 
