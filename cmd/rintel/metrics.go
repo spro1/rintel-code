@@ -99,6 +99,8 @@ type mNode struct {
 	id, typ, parent, file string
 	l1, l2                int
 	ext, method           bool // method: a real (non-synthetic) method or constructor
+	aux                   bool // in a test or generated file
+	pk                    string
 	a                     struct {
 		Kind      string
 		Modifiers []string
@@ -220,7 +222,7 @@ func (p *pkgAcc) add(n *mNode, a *classAcc, c ClassMetric) {
 
 func (p *pkgAcc) addForeign(dst, src map[*mNode]bool) {
 	for o := range src {
-		if !testPath.MatchString(o.file) && !generatedPath.MatchString(o.file) && o.pkg() != p.Name {
+		if !o.aux && o.pk != p.Name {
 			dst[o] = true
 		}
 	}
@@ -301,6 +303,7 @@ func (q *Q) metricNodes(scanID int64) (map[string]*mNode, []*mNode, error) {
 		return nil, nil, err
 	}
 	nodes := map[string]*mNode{}
+	aux := map[string]bool{}
 	var order []*mNode
 	for rows.Next() {
 		n := &mNode{}
@@ -310,6 +313,12 @@ func (q *Q) metricNodes(scanID int64) (map[string]*mNode, []*mNode, error) {
 		}
 		json.Unmarshal([]byte(attrs), &n.a)
 		n.method = (n.typ == "method" || n.typ == "constructor") && n.a.Synthetic == ""
+		isAux, seen := aux[n.file] // asked once per file here, not once per edge later
+		if !seen {
+			isAux = testPath.MatchString(n.file) || generatedPath.MatchString(n.file)
+			aux[n.file] = isAux
+		}
+		n.aux, n.pk = isAux, n.pkg()
 		nodes[n.id] = n
 		order = append(order, n)
 	}

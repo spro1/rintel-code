@@ -552,6 +552,8 @@ type goEmitter struct {
 	cands  map[*goPkg][]goIface
 	p      *goPkg // the package being emitted
 	file   string // the file being emitted, relative to the root
+	// the path prefix of router values held in variables: g := r.Group("/api")
+	prefix map[types.Object]string
 }
 
 type goIface struct {
@@ -990,6 +992,9 @@ func (e *goEmitter) refs(body ast.Node, from string) {
 		if isInline(n) {
 			return false
 		}
+		if as, ok := n.(*ast.AssignStmt); ok {
+			e.routeGroups(as)
+		}
 		if call, ok := n.(*ast.CallExpr); ok {
 			id, fl := e.call(call, from)
 			if id != nil {
@@ -1098,9 +1103,14 @@ func (e *goEmitter) identUse(id *ast.Ident, from string) {
 // A handler given as a function literal becomes a symbol of its own (returned so the caller analyzes its body under
 // that symbol), which gives every endpoint its own call graph.
 func (e *goEmitter) route(call *ast.CallExpr, fn *types.Func, from string) *ast.FuncLit {
+	e.routeScope(call, fn)
 	via := goRouteVia(e.p.info, call, fn)
 	if via == "" {
 		return nil
+	}
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		verb, pattern, _ := strings.Cut(via, " ")
+		via = verb + " " + path.Clean(e.routePrefix(sel.X)+pattern)
 	}
 	last := ast.Unparen(call.Args[len(call.Args)-1])
 	fl, ok := last.(*ast.FuncLit)
@@ -1119,6 +1129,87 @@ func (e *goEmitter) route(call *ast.CallExpr, fn *types.Func, from string) *ast.
 	e.ref(irLine{From: from, To: id, Via: via, Relation: "routes", Evidence: "declared"}, call.Pos())
 	e.refs(fl.Body, id)
 	return fl
+}
+
+// Route groups. A router value made by Group("/api"), PathPrefix("/api") or Route("/api", ...) registers its routes
+// under that prefix. The prefix is followed through chained calls, local variables and the router parameter of a
+// function literal given to Route or Group.
+// shortcut: inside one function only; a group passed to another function as an argument registers there without its
+// prefix. Follow the call when endpoints of such code are reported short.
+
+// routePrefix is the prefix of the router value x, "" when there is none or it is not known.
+func (e *goEmitter) routePrefix(x ast.Expr) string {
+	switch x := ast.Unparen(x).(type) {
+	case *ast.Ident:
+		return e.prefix[e.p.info.Uses[x]]
+	case *ast.CallExpr:
+		sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr)
+		fn, _ := e.p.info.Uses[goNameIdent(x.Fun)].(*types.Func)
+		if !ok || fn == nil || fn.Pkg() == nil || !routerPackages[fn.Pkg().Path()] {
+			return ""
+		}
+		switch fn.Name() {
+		case "Group", "PathPrefix", "Route":
+			return e.routePrefix(sel.X) + e.routeConst(x)
+		case "Subrouter", "With", "Use", "Methods", "Host", "Schemes": // the same router, narrowed
+			return e.routePrefix(sel.X)
+		}
+	}
+	return ""
+}
+
+// routeConst is the first argument of call when it is a constant path, else "".
+func (e *goEmitter) routeConst(call *ast.CallExpr) string {
+	if len(call.Args) == 0 {
+		return ""
+	}
+	if tv, ok := e.p.info.Types[call.Args[0]]; ok && tv.Value != nil && tv.Value.Kind() == constant.String && strings.HasPrefix(constant.StringVal(tv.Value), "/") {
+		return constant.StringVal(tv.Value)
+	}
+	return ""
+}
+
+// routeGroups remembers the prefix of router values an assignment stores: g := r.Group("/api").
+func (e *goEmitter) routeGroups(as *ast.AssignStmt) {
+	if len(as.Lhs) != len(as.Rhs) {
+		return
+	}
+	for i, rhs := range as.Rhs {
+		id, ok := as.Lhs[i].(*ast.Ident)
+		if p := e.routePrefix(rhs); ok && p != "" {
+			obj := e.p.info.Defs[id]
+			if obj == nil {
+				obj = e.p.info.Uses[id]
+			}
+			e.setPrefix(obj, p)
+		}
+	}
+}
+
+// routeScope handles r.Route("/api", func(r chi.Router) { ... }) and r.Group(func(r chi.Router) { ... }): inside the
+// literal, its router parameter stands for the group.
+func (e *goEmitter) routeScope(call *ast.CallExpr, fn *types.Func) {
+	sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || (fn.Name() != "Route" && fn.Name() != "Group") || fn.Pkg() == nil || !routerPackages[fn.Pkg().Path()] || len(call.Args) == 0 {
+		return
+	}
+	fl, ok := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.FuncLit)
+	if !ok || len(fl.Type.Params.List) != 1 || len(fl.Type.Params.List[0].Names) != 1 {
+		return
+	}
+	if p := e.routePrefix(sel.X) + e.routeConst(call); p != "" {
+		e.setPrefix(e.p.info.Defs[fl.Type.Params.List[0].Names[0]], p)
+	}
+}
+
+func (e *goEmitter) setPrefix(obj types.Object, p string) {
+	if obj == nil {
+		return
+	}
+	if e.prefix == nil {
+		e.prefix = map[types.Object]string{}
+	}
+	e.prefix[obj] = p
 }
 
 // goRouteVia is the "VERB /path" a call registers when it is a route registration on a known router, or "".

@@ -403,14 +403,16 @@ type RuleSummary struct {
 }
 
 type CheckResult struct {
-	Scan         ScanInfo      `json:"scan"`
-	Rules        []RuleSummary `json:"rules" jsonschema:"every enabled rule with how many findings it produced"`
-	Findings     []Finding     `json:"findings" jsonschema:"production code only; grouped by rule, worst first"`
-	Dependencies *DepCheck     `json:"dependency_check,omitempty" jsonschema:"present when known vulnerabilities in dependencies were looked up"`
-	Disabled     []string      `json:"disabled,omitempty" jsonschema:"rules switched off in .ri/config.json: their findings are not in this result"`
-	Debt         *Debt         `json:"debt" jsonschema:"technical debt ratio and grade of the whole repository's production code"`
-	Warnings     int           `json:"warnings"`
-	Notes        int           `json:"notes"`
+	Scan          ScanInfo      `json:"scan"`
+	Rules         []RuleSummary `json:"rules" jsonschema:"every enabled rule with how many findings it produced"`
+	Findings      []Finding     `json:"findings" jsonschema:"production code only; grouped by rule, worst first"`
+	Dependencies  *DepCheck     `json:"dependency_check,omitempty" jsonschema:"present when known vulnerabilities in dependencies were looked up"`
+	Disabled      []string      `json:"disabled,omitempty" jsonschema:"rules switched off in .ri/config.json: their findings are not in this result"`
+	Debt          *Debt         `json:"debt" jsonschema:"technical debt ratio and grade of the whole repository's production code"`
+	Warnings      int           `json:"warnings"`
+	Notes         int           `json:"notes"`
+	Accepted      int           `json:"accepted,omitempty" jsonschema:"findings left out of this result because .ri/baseline.json accepts them"`
+	BaselineFixed int           `json:"baseline_fixed,omitempty" jsonschema:"findings .ri/baseline.json accepts that are no longer in the code"`
 }
 
 // Thresholds are the defaults; .ri/config.json can change them.
@@ -484,16 +486,21 @@ func memberName(id string) string {
 }
 
 func (q *Q) Checks() (*CheckResult, error) {
+	m, err := q.Metrics()
+	if err != nil {
+		return nil, err
+	}
+	return q.checksWith(m)
+}
+
+// checksWith runs the checks on metrics the caller already has (the report shows both).
+func (q *Q) checksWith(m *Metrics) (*CheckResult, error) {
 	si, err := q.scanInfo()
 	if err != nil {
 		return nil, err
 	}
 	cfg := loadConfig(q.root)
 	th := cfg.Thresholds
-	m, err := q.Metrics()
-	if err != nil {
-		return nil, err
-	}
 	g, err := q.loadGraph(si.ID)
 	if err != nil {
 		return nil, err

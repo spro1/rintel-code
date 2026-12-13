@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -90,8 +91,12 @@ func tsAdapterDir() (string, error) {
 	return dir, os.WriteFile(filepath.Join(dir, ".ready"), nil, 0o644)
 }
 
+var treeSetup sync.Mutex
+
 // treeAdapterDir unpacks the tree-sitter adapter, its language modules, the runtime and the grammars once per version.
 func treeAdapterDir() (string, error) {
+	treeSetup.Lock() // the syntax fallback of Java, Go and Python may ask for it while the tree-sitter family does
+	defer treeSetup.Unlock()
 	dir, err := cacheDir("tree-" + treeAdapterKey)
 	if err != nil {
 		return "", err

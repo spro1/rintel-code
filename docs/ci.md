@@ -54,11 +54,22 @@ Pin `rintel` to a version, as above, so a new release cannot change your gate wi
 
 ## Introducing the gate on existing code
 
-A first run on an older repository usually reports many findings. Three ways to start, strictest last:
+A first run on an older repository usually reports many findings. Four ways to start, strictest last:
 
 1. **Report only.** `rintel check --fail-on never` and read the output for a week.
 2. **Gate new code.** `rintel check --changed-since origin/main` holds only the files a branch touched to the rules.
-3. **Gate everything**, after adjusting the limits to what the team accepts.
+3. **Gate everything that is new.** `rintel check --update-baseline` writes today's findings to `.ri/baseline.json`;
+   commit it. From then on `rintel check` reports and fails only on findings that are not in it, in any file, and
+   its last lines say how many were left out. Unlike `--changed-since`, editing an old file does not bring that
+   file's old findings back.
+4. **Gate everything**, after adjusting the limits to what the team accepts.
+
+The baseline is also where a checked false positive goes (SQL that is assembled from fixed fragments, a test
+credential): run `--update-baseline` after confirming it, and the diff of `.ri/baseline.json` in review shows exactly
+what was accepted. A finding is matched by its rule and symbol, not its line, so edits elsewhere in the file do not
+bring it back; a second finding of the same rule in the same function is new. When accepted findings are fixed,
+`rintel check` says so, and updating the baseline keeps them from returning. `--no-baseline` shows everything. The
+technical debt grade and the HTML report always count all findings.
 
 Limits and switches live in `.ri/config.json`, committed with the code:
 

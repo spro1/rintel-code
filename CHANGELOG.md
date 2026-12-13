@@ -3,6 +3,46 @@
 Notable changes to rintel. Versions follow [semantic versioning](https://semver.org); before 1.0, a minor version
 may change behavior.
 
+## Unreleased
+
+### Added
+
+- `check --vulns` reads `yarn.lock` (yarn 1 and 2+) and `pnpm-lock.yaml` (lockfile 5 to 9). Packages from a private
+  registry, workspaces, and git, file and tarball dependencies are not sent. pnpm and yarn 2+ locks do not record the
+  registry, so when one is configured in `.npmrc` or `.yarnrc.yml` the lock is left out and named (`skipped` in the
+  JSON) instead of looked up.
+- A baseline for `rintel check`: `--update-baseline` writes the current findings to `.ri/baseline.json`, and from then
+  on `check` (and the MCP `get_checks` tool) reports and fails only on findings that are not in it, saying how many
+  were left out and how many accepted ones have been fixed since. Findings are matched by rule and symbol, not by
+  line. `--no-baseline` shows everything; the debt grade and the report always count everything.
+- Go: route-group prefixes are part of the endpoint path (`r.Group("/api")` in gin, echo and fiber, gorilla's
+  `PathPrefix(...).Subrouter()`, chi's `Route` and `Group`), followed through chained calls, local variables and the
+  router parameter of a function literal, inside one function. With the Go toolchain only; read from syntax, the
+  paths are as before.
+- `rintel help <command>` and `rintel <command> --help` print that command's part of the usage.
+
+### Changed
+
+- Scans are faster in repositories with more than one language: the language adapters run side by side instead of one
+  after another. rintel's own repository (Go, Java, JavaScript, Python, C#): a full scan went from 4.4 to 1.7 seconds,
+  with the same results.
+- Large repositories, measured on five Kubernetes modules together (5,049 Go files, 92,000 symbols, 442,000 edges),
+  results unchanged: full scan 12.6 to 7.2 seconds (modules of one language run four at a time, `RINTEL_JOBS` changes
+  that; the index is written with prepared statements), `callers` 0.72 to 0.28 seconds and `stats` 0.66 to 0.19 (an
+  index under the counts every answer shows), `check` 4.6 to 2.9, `metrics` 2.2 to 1.4, `report` 9.2 to 5.0 (metrics
+  computed once, security rules read files side by side). The index format changed: the first run rebuilds it.
+- Report: the dependency matrix shows the 60 most connected packages (those in a cycle first) when there are more,
+  with a note. With 881 packages it was 800,000 cells: opening the Dependencies tab went from 1.8 to 0.4 seconds.
+- `rintel report` says so when the page is over 250 MB, and how to narrow it.
+- `RINTEL_PROFILE=<file>` writes a CPU profile of the command.
+- The duration a scan reports covers the whole scan. It used to leave out the earlier rounds when the Java classpath
+  was widened and the scan started over.
+
+### Fixed
+- Report: long package paths, symbol names and lines of code no longer run out of their pane or under the next column. They wrap in place; the metrics table scrolls inside its own box with the column titles and the name column kept in view; on a narrow screen a table scrolls sideways instead of crushing its columns; scrollbars follow the dark theme.
+- `check --vulns`: fetching vulnerability details read and wrote one map from several goroutines at once, which could
+  crash the lookup.
+
 ## 0.2.0 (2026-12-01)
 
 ### Added
