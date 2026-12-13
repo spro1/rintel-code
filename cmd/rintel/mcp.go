@@ -186,6 +186,9 @@ func mcpChecks(q *Q, in checksIn) (*CheckResult, error) {
 	if in.Vulnerabilities {
 		q.addVulns(c)
 	}
+	if err := applyBaseline(q.root, c); err != nil {
+		return nil, err
+	}
 	if in.Limit <= 0 {
 		in.Limit = 100
 	}

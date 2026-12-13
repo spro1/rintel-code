@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"runtime"
 	"runtime/debug"
+	"runtime/pprof"
 	"sort"
 	"strings"
 	"unicode"
@@ -52,6 +53,7 @@ func usage() string {
   rintel metrics [class|method|package|file]   complexity, size, coupling, cohesion (--top N, --tests to include test and generated code, --format csv)
   rintel deps                           package dependencies and cycles (--format dot|mermaid for a diagram)
   rintel check                          quality gate for CI: exits 1 on warnings (--fail-on, --changed-since, --category security|quality, --format sarif)
+                                        --update-baseline accepts today's findings in .ri/baseline.json, so only new ones are reported; --no-baseline shows all
                                         --vulns also looks up known vulnerabilities in dependencies (uses the network: osv.dev)
   rintel impact [--base REF]            what a change affects: callers, endpoints, tests to run (--format md for a PR comment)
   rintel report [--open] [--out file] [--source]   one self-contained HTML page: metrics, graphs, checks, explorer
@@ -59,6 +61,7 @@ func usage() string {
   rintel mcp                            MCP server on stdio, for coding agents
   rintel doctor                         check which languages can be analyzed on this machine
   rintel version
+  rintel help [command]                 this text, or one command's part of it (also: rintel <command> --help)
 
 A symbol can be written the way rintel prints it: UserService.createUser, UserService.createUser(String),
 "new User(String)", or a full ID. Unmarked results are facts from static analysis; "~inferred" marks a guess and names its rule.
@@ -78,6 +81,7 @@ exit codes: 0 ok, 1 symbol not found or check failed, 2 usage error, 3 analysis 
   rintel metrics [class|method|package|file]   복잡도·크기·결합도·응집도 지표 (--top N, --tests는 테스트·생성 코드 포함, --format csv)
   rintel deps                           패키지 의존과 순환 (--format dot|mermaid로 다이어그램)
   rintel check                          CI 품질 게이트: 경고가 있으면 종료 코드 1 (--fail-on, --changed-since, --category security|quality, --format sarif)
+                                        --update-baseline: 지금의 발견 항목을 .ri/baseline.json에 기록해 새로 생긴 것만 보고; --no-baseline: 전부 표시
                                         --vulns: 의존성의 알려진 취약점도 조회 (네트워크 사용: osv.dev)
   rintel impact [--base REF]            변경의 영향: 호출자, 엔드포인트, 돌릴 테스트 (--format md는 PR 코멘트용)
   rintel report [--open] [--out 파일] [--source]   HTML 한 장으로 보기: 지표, 그래프, 점검, 탐색
@@ -85,6 +89,7 @@ exit codes: 0 ok, 1 symbol not found or check failed, 2 usage error, 3 analysis 
   rintel mcp                            코딩 에이전트용 MCP 서버 (stdio)
   rintel doctor                         이 PC에서 분석 가능한 언어 점검
   rintel version
+  rintel help [명령]                    이 도움말, 또는 한 명령의 부분만 (rintel <명령> --help도 같음)
 
 심볼은 rintel이 출력하는 형태 그대로 쓸 수 있습니다: UserService.createUser, UserService.createUser(String),
 "new User(String)", 또는 전체 ID. 표시가 없는 결과는 정적 분석으로 확정된 사실이고, "~추정"은 추론이며 사용한 규칙을 함께 보여줍니다.
@@ -93,6 +98,28 @@ exit codes: 0 ok, 1 symbol not found or check failed, 2 usage error, 3 analysis 
 C, C++, Scala도 읽습니다. 저장소 안 어디에서든 실행할 수 있습니다.
 플래그: -C <디렉터리> 저장소 루트   --format text|json   --lang en|ko   --no-scan   --depth 1..3
 종료 코드: 0 정상, 1 심볼 없음 또는 점검 실패, 2 사용법 오류, 3 분석 오류`)
+}
+
+// usageFor narrows the usage to one command: its own lines, then the closing lines on flags and exit codes.
+// An unknown command gets the whole usage.
+func usageFor(cmd string) string {
+	lines := strings.Split(usage(), "\n")
+	var out []string
+	in := false
+	for _, l := range lines {
+		if strings.HasPrefix(l, "  rintel ") {
+			in = l == "  rintel "+cmd || strings.HasPrefix(l, "  rintel "+cmd+" ")
+		} else if !strings.HasPrefix(l, "    ") { // a command's description continues on deeper-indented lines
+			in = false
+		}
+		if in {
+			out = append(out, l)
+		}
+	}
+	if len(out) == 0 {
+		return usage()
+	}
+	return strings.Join(append(out, "", lines[len(lines)-2], lines[len(lines)-1]), "\n")
 }
 
 // version is set at release time with -ldflags "-X main.version=v1.2.3". Without that (`go install ...@v1.2.3`),
@@ -104,6 +131,14 @@ func init() {
 		version = bi.Main.Version
 	}
 	version = strings.TrimPrefix(version, "v")
+}
+
+var stopProfile = func() {}
+
+// exit ends the process; unlike os.Exit alone it keeps the profile, if one was asked for.
+func exit(code int) {
+	stopProfile()
+	os.Exit(code)
 }
 
 func rootGiven(fs *flag.FlagSet) (given bool) {
@@ -140,7 +175,7 @@ func die(code int, msg any) {
 	if err, ok := msg.(error); ok && damaged(err) {
 		fmt.Fprintln(os.Stderr, tr("The index file is damaged. It is only a cache: delete the .ri/cache directory and run again.", "인덱스 파일이 손상됐습니다. 캐시일 뿐이니 .ri/cache 디렉터리를 지우고 다시 실행하세요."))
 	}
-	os.Exit(code)
+	exit(code)
 }
 
 // usageErr names the one thing that was wrong; the full help is a command away, not dumped on every typo.
@@ -155,12 +190,18 @@ var opt struct {
 	fs                                                             *flag.FlagSet
 	root, format, lang, prefix, out, base, failOn, since, category string
 	full, noScan, open, tests, source, vulns                       bool
+	updateBaseline, noBaseline                                     bool
 	depth, top                                                     int
 	cmd, scope                                                     string
 	pos                                                            []string
 }
 
 func main() {
+	if f, err := os.Create(os.Getenv("RINTEL_PROFILE")); err == nil { // for "why is this slow on my repository" reports: go tool pprof <file>
+		pprof.StartCPUProfile(f)
+		stopProfile = pprof.StopCPUProfile
+	}
+	defer stopProfile()
 	detectLang()
 	if !parseFlags() {
 		return
@@ -243,12 +284,14 @@ func parseFlags() bool {
 	fs.StringVar(&opt.failOn, "fail-on", "warning", "")
 	fs.StringVar(&opt.since, "changed-since", "", "")
 	fs.BoolVar(&opt.vulns, "vulns", false, "")
+	fs.BoolVar(&opt.updateBaseline, "update-baseline", false, "")
+	fs.BoolVar(&opt.noBaseline, "no-baseline", false, "")
 	fs.StringVar(&opt.category, "category", "", "")
 	// flags may come anywhere: before the command, or before or after its argument
 	for args := os.Args[1:]; len(args) > 0; {
 		if err := fs.Parse(args); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				fmt.Println(usage())
+			if errors.Is(err, flag.ErrHelp) { // `rintel check --help` is about check
+				fmt.Println(usageFor(strings.Join(opt.pos[:min(len(opt.pos), 1)], "")))
 				return false
 			}
 			usageErr(err.Error())
@@ -294,6 +337,10 @@ func pickCommand() {
 		opt.cmd = "find"
 	}
 	wantArgs := map[string]int{"help": 0, "doctor": 0, "scan": 0, "mcp": 0, "stats": 0, "api": 0, "report": 0, "metrics": 0, "version": 0, "deps": 0, "check": 0, "impact": 0, "find": 1, "callers": 1, "callees": 1, "refs": 1}
+	if opt.cmd == "help" && len(opt.pos) == 1 { // rintel help check
+		fmt.Println(usageFor(opt.pos[0]))
+		os.Exit(0)
+	}
 	n, known := wantArgs[opt.cmd]
 	metricsScope()
 	checkFormat()
@@ -407,6 +454,10 @@ func runReport(q *Q) {
 	}
 	abs, _ := filepath.Abs(opt.out)
 	fmt.Printf(tr("Report written to %s (%d KB)\n", "보고서를 만들었습니다: %s (%d KB)\n"), abs, len(html)/1024)
+	if len(html) > 250<<20 { // a 76 MB page opens in a second; a browser cannot hold a script of about 500 MB at all
+		fmt.Println(tr("That is large for a browser. To report on part of the repository, list the rest under \"exclude\" in .ri/config.json.",
+			"브라우저로 열기에는 큽니다. 저장소의 일부만 보려면 나머지를 .ri/config.json의 \"exclude\"에 적으세요."))
+	}
 	if opt.source {
 		fmt.Println(tr("It contains the source code. Check before sharing it outside the team.", "소스 코드가 포함되어 있습니다. 팀 밖으로 공유하기 전에 확인하세요."))
 	}
@@ -508,10 +559,10 @@ func runCheck(q *Q) {
 		writeChecks(os.Stdout, c)
 	}
 	if (opt.failOn == "warning" && c.Warnings > 0) || (opt.failOn == "note" && c.Warnings+c.Notes > 0) {
-		os.Exit(1)
+		exit(1)
 	}
 	if c.Dependencies != nil && c.Dependencies.Error != "" { // asked for and not done: a gate must not pass on that
-		os.Exit(3)
+		exit(3)
 	}
 }
 
@@ -519,6 +570,20 @@ func runCheck(q *Q) {
 func narrowChecks(q *Q, c *CheckResult) {
 	if opt.vulns {
 		checkVulns(q, c)
+	}
+	if opt.updateBaseline { // everything found now, whatever the other flags narrow the output to
+		n, err := writeBaseline(q.root, c)
+		if err != nil {
+			die(3, err)
+		}
+		fmt.Printf(tr("%d findings accepted in .ri/baseline.json. Commit it: `rintel check` now reports only what is new.\n",
+			"발견 항목 %d건을 .ri/baseline.json에 기록했습니다. 커밋하세요. 이제 `rintel check`는 새로 생긴 것만 보고합니다.\n"), n)
+		exit(0)
+	}
+	if !opt.noBaseline {
+		if err := applyBaseline(q.root, c); err != nil {
+			die(3, err)
+		}
 	}
 	if opt.category != "" {
 		filterCategory(c, opt.category)
@@ -537,6 +602,10 @@ func checkVulns(q *Q, c *CheckResult) {
 	fmt.Fprintln(os.Stderr, tr("Looking up dependency versions at osv.dev: package names and versions are sent over the network.",
 		"osv.dev에서 의존성 버전을 조회합니다. 패키지 이름과 버전이 네트워크로 전송됩니다."))
 	q.addVulns(c)
+	if d := c.Dependencies; d != nil && len(d.Skipped) > 0 {
+		fmt.Fprintf(os.Stderr, tr("NOT looked up: %s. These lock files do not record where packages came from and an npm registry is configured (.npmrc or .yarnrc.yml), so private names could have been sent.\n",
+			"조회하지 않음: %s. 이 잠금 파일은 패키지 출처를 기록하지 않는데 npm 레지스트리 설정(.npmrc 또는 .yarnrc.yml)이 있어, 비공개 패키지 이름이 전송될 수 있습니다.\n"), strings.Join(d.Skipped, ", "))
+	}
 	if d := c.Dependencies; d != nil && d.Error != "" {
 		fmt.Fprintf(os.Stderr, tr("Dependency check NOT done: osv.dev could not be reached (%s).\nCheck the network or proxy (HTTPS_PROXY), or run without --vulns. The other checks below are complete.\n",
 			"의존성 검사를 하지 못했습니다: osv.dev에 연결할 수 없습니다 (%s).\n네트워크나 프록시(HTTPS_PROXY)를 확인하거나 --vulns 없이 실행하세요. 아래의 다른 점검은 정상 완료됐습니다.\n"), d.Error)
@@ -657,7 +726,7 @@ func queryFailed(err error) {
 		} else {
 			fmt.Fprintln(os.Stderr, tr("Try `rintel find <part of the name>`.", "`rintel find <이름 일부>`로 검색해 보세요."))
 		}
-		os.Exit(1)
+		exit(1)
 	}
 	if errors.Is(err, errNoScan) {
 		die(3, tr("no index yet: run `rintel scan` (or drop --no-scan)", "인덱스가 없습니다. `rintel scan`을 실행하거나 --no-scan을 빼세요"))

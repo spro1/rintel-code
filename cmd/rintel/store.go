@@ -11,7 +11,7 @@ import (
 )
 
 // The whole DB is a regenerable cache: a schema change bumps this and forces a rescan, no migrations.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // damaged reports whether an error says the index file itself is broken (truncated, overwritten, not SQLite).
 func damaged(err error) bool {
@@ -33,6 +33,7 @@ CREATE TABLE dependencies (scan_id INTEGER, src TEXT NOT NULL, dst TEXT NOT NULL
   CHECK (evidence_level <> 'heuristic' OR rule IS NOT NULL));
 CREATE INDEX dep_src ON dependencies (scan_id, src);
 CREATE INDEX dep_dst ON dependencies (scan_id, dst);
+CREATE INDEX dep_stat ON dependencies (scan_id, origin, relation, evidence_level); -- the counts under every answer, without reading the table
 CREATE TABLE unresolved_refs (scan_id INTEGER, src TEXT, text TEXT, reason TEXT, file TEXT, line INTEGER);
 CREATE TABLE api_endpoints (scan_id INTEGER, method TEXT, path TEXT, handler TEXT,
   evidence_level TEXT NOT NULL CHECK (evidence_level IN ('declared','resolved','heuristic')), file TEXT, line INTEGER);
