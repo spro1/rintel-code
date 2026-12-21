@@ -14,8 +14,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -359,7 +361,7 @@ func scan(root string, db *sql.DB, full bool) (*ScanResult, error) {
 	if full && autoClasspath { // from scratch includes the library choice: the cache may hold the declared versions by now
 		os.Remove(filepath.Join(root, ".ri", "cache", "classpath.auto"))
 	}
-	return scanRound(root, db, full, 0)
+	return scanRound(root, db, full, 0, time.Now())
 }
 
 var errStop = errors.New("stop")
@@ -402,8 +404,8 @@ type selection struct {
 	same         bool            // nothing added, removed or modified, in any language
 }
 
-func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, error) {
-	s := &scanRun{root: root, db: db, start: time.Now()}
+func scanRound(root string, db *sql.DB, full bool, round int, start time.Time) (*ScanResult, error) {
+	s := &scanRun{root: root, db: db, start: start} // start is the first round's, so the reported duration is what the user waited
 	known, err := loadKnown(db)
 	if err != nil {
 		return nil, err
@@ -430,7 +432,7 @@ func scanRound(root string, db *sql.DB, full bool, round int) (*ScanResult, erro
 	if added, err := s.widenClasspath(round, missing); err != nil {
 		return nil, err
 	} else if added {
-		return scanRound(root, db, true, round+1)
+		return scanRound(root, db, true, round+1, start)
 	}
 	return s.write(ir, missing)
 }
@@ -710,6 +712,15 @@ func (a *adapterGroups) javaRoots(m string) []string {
 	return roots
 }
 
+// scanJobs is how many modules of one language are analyzed at once. Each holds its own compiler state in memory, so
+// RINTEL_JOBS=1 trades time for memory on a small machine.
+func scanJobs() int {
+	if n, err := strconv.Atoi(os.Getenv("RINTEL_JOBS")); err == nil && n > 0 {
+		return n
+	}
+	return min(4, runtime.NumCPU())
+}
+
 // analyze runs the adapters over the files in emit and returns what they report.
 func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 	a := groupFiles(s.files, emit)
@@ -723,27 +734,63 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 		}
 	}
 	s.warned = true
-	var ir []irLine
+	// Each language family is a separate process (or, for Go, its own type checker), so the families run side by side,
+	// and so do the modules of one family, scanJobs at a time. A family's first module runs alone: it does the
+	// adapter's one-time setup (unpacking, compiling) that the others then find done.
+	var fams []string
 	for _, fam := range sortedKeys(a.groups) {
-		if !s.tools[fam] && !s.syntaxFallback(fam) {
-			continue
+		if s.tools[fam] || s.syntaxFallback(fam) {
+			fams = append(fams, fam)
 		}
-		for _, m := range sortedKeys(a.groups[fam]) {
-			g := a.groups[fam][m]
+	}
+	type modOut struct {
+		ir       []irLine
+		warnings []string
+		err      error
+	}
+	outs := make([][]modOut, len(fams)) // in family and module order, so the result does not depend on timing
+	var wg sync.WaitGroup
+	for i, fam := range fams {
+		mods := sortedKeys(a.groups[fam])
+		outs[i] = make([]modOut, len(mods))
+		run := func(j int) {
+			g := a.groups[fam][mods[j]]
 			if len(g.emit) == 0 {
-				continue
+				return
 			}
-			var lines []irLine
-			var err error
+			js := *s // its own warnings
+			js.warnings = nil
+			o := &outs[i][j]
 			if s.tools[fam] {
-				lines, err = s.runAdapterFor(a, fam, m, g)
+				o.ir, o.err = js.runAdapterFor(a, fam, mods[j], g)
 			} else { // no toolchain: the tree-sitter adapter reads the language from its syntax
-				lines, err = treeAdapter(s.root, g.all, g.emit)
+				o.ir, o.err = treeAdapter(s.root, g.all, g.emit)
 			}
-			if err != nil {
-				return nil, err
+			o.warnings = js.warnings
+		}
+		wg.Go(func() {
+			run(0)
+			slots := make(chan struct{}, scanJobs())
+			var rest sync.WaitGroup
+			for j := 1; j < len(mods); j++ {
+				slots <- struct{}{}
+				rest.Go(func() {
+					defer func() { <-slots }()
+					run(j)
+				})
 			}
-			ir = append(ir, lines...)
+			rest.Wait()
+		})
+	}
+	wg.Wait()
+	var ir []irLine
+	for _, fam := range outs {
+		for _, o := range fam {
+			if o.err != nil {
+				return nil, o.err
+			}
+			ir = append(ir, o.ir...)
+			s.warnings = append(s.warnings, o.warnings...)
 		}
 	}
 	for i := range ir {
@@ -862,15 +909,24 @@ func missingPackages(ir []irLine) []string {
 
 // txw writes a snapshot: it runs statements in a transaction until the first error, which it keeps.
 type txw struct {
-	tx  *sql.Tx
-	err error
-	id  int64 // the snapshot written
+	tx    *sql.Tx
+	err   error
+	id    int64                // the snapshot written
+	stmts map[string]*sql.Stmt // a large repository runs the same few inserts half a million times: each is compiled once
 }
 
 func (w *txw) exec(q string, args ...any) {
-	if w.err == nil {
-		_, w.err = w.tx.Exec(q, args...)
+	if w.err != nil {
+		return
 	}
+	st := w.stmts[q]
+	if st == nil {
+		if st, w.err = w.tx.Prepare(q); w.err != nil {
+			return
+		}
+		w.stmts[q] = st // closed with the transaction
+	}
+	_, w.err = st.Exec(args...)
 }
 
 // write stores the snapshot in one transaction.
@@ -880,7 +936,7 @@ func (s *scanRun) write(ir []irLine, missing []string) (*ScanResult, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	w := &txw{tx: tx}
+	w := &txw{tx: tx, stmts: map[string]*sql.Stmt{}}
 	if err := s.txOpen(w); err != nil {
 		return nil, err
 	}

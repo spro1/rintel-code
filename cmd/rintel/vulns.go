@@ -19,9 +19,9 @@ import (
 // Known vulnerabilities in the dependencies the repository pins, looked up at osv.dev. This is the one part of rintel
 // that uses the network, so it only runs when asked for (check --vulns, or the MCP parameter).
 //
-// shortcut: only exact versions written in go.mod, package-lock.json (v2/v3), requirements*.txt, poetry.lock, uv.lock
-// and the artifacts Maven/Gradle build files name are checked; yarn and pnpm locks, version ranges and transitive
-// Java dependencies are not. A hit means the version is affected, not that the vulnerable code is reached (govulncheck answers that for Go).
+// shortcut: only exact versions written in go.mod, package-lock.json (v2/v3), yarn.lock, pnpm-lock.yaml,
+// requirements*.txt, poetry.lock, uv.lock and the artifacts Maven/Gradle build files name are checked; version ranges
+// and transitive Java dependencies are not. A hit means the version is affected, not that the vulnerable code is reached (govulncheck answers that for Go).
 
 var osvURL = "https://api.osv.dev"
 
@@ -31,8 +31,9 @@ type pinned struct {
 }
 
 type DepCheck struct {
-	Packages int    `json:"packages" jsonschema:"dependencies with an exact version that were looked up"`
-	Error    string `json:"error,omitempty" jsonschema:"set when the lookup could not run, e.g. no network: the dependency findings are then missing, not zero"`
+	Packages int      `json:"packages" jsonschema:"dependencies with an exact version that were looked up"`
+	Skipped  []string `json:"skipped,omitempty" jsonschema:"lock files that were not looked up: they do not record where packages came from and a registry is configured, so private names could have been sent"`
+	Error    string   `json:"error,omitempty" jsonschema:"set when the lookup could not run, e.g. no network: the dependency findings are then missing, not zero"`
 }
 
 // repoFiles lists the files git tracks (an ignored .env is not a leak), or every file when this is not a git repository.
@@ -92,7 +93,8 @@ var (
 
 // pinnedDeps reads the exact dependency versions the repository declares. Private names stay local: Go modules
 // matching GOPRIVATE and npm packages that did not come from the public registry are left out.
-func pinnedDeps(root string, cfg *Config) []pinned {
+// skipped lists the lock files left out whole for that reason.
+func pinnedDeps(root string, cfg *Config) (deps []pinned, skipped []string) {
 	var out []pinned
 	private := strings.Split(os.Getenv("GOPRIVATE"), ",")
 	for _, rel := range repoFiles(root) {
@@ -100,17 +102,47 @@ func pinnedDeps(root string, cfg *Config) []pinned {
 		if kind == "" || cfg.excluded(rel) {
 			continue
 		}
-		if b, ok := readRegular(root, rel, 32<<20); ok {
-			out = append(out, vulnPinnedFile(kind, b, rel, private)...)
+		b, ok := readRegular(root, rel, 32<<20)
+		if !ok {
+			continue
 		}
+		if kind == "pnpm-lock.yaml" || kind == "yarn.lock" && !bytes.Contains(b, []byte("\n  resolved \"")) {
+			if npmRegistryConfigured(root, rel) {
+				skipped = append(skipped, rel)
+				continue
+			}
+		}
+		out = append(out, vulnPinnedFile(kind, b, rel, private)...)
 	}
-	return vulnPinnedUniq(append(out, vulnPinnedJava(root, cfg)...))
+	return vulnPinnedUniq(append(out, vulnPinnedJava(root, cfg)...)), skipped
 }
 
-// vulnLockKind says which kind of dependency file name is: go.mod, package-lock.json, lock (poetry, uv), req or "".
+var npmRegistrySetting = regexp.MustCompile(`(?im)^\s*(?:@\S+:)?registry\s*=|npmRegistryServer`)
+
+// npmRegistryConfigured: pnpm and yarn 2+ locks do not say which registry a package came from (package-lock.json and
+// yarn 1 do, per package), so when any registry is configured next to the lock, at the root or for the user, the
+// names in it may be private and the lock is not looked up.
+// shortcut: a setting that names the public registry counts too; read its value when that skips locks it should not.
+func npmRegistryConfigured(root, rel string) bool {
+	for _, n := range []string{".npmrc", ".yarnrc.yml"} {
+		for _, f := range []string{path.Join(path.Dir(rel), n), n} {
+			if b, ok := readRegular(root, f, 1<<20); ok && npmRegistrySetting.Match(b) {
+				return true
+			}
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			if b, err := os.ReadFile(filepath.Join(home, n)); err == nil && npmRegistrySetting.Match(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// vulnLockKind says which kind of dependency file name is: go.mod, package-lock.json, yarn.lock, pnpm-lock.yaml, lock (poetry, uv), req or "".
 func vulnLockKind(name string) string {
 	switch {
-	case name == "go.mod" || name == "package-lock.json":
+	case name == "go.mod" || name == "package-lock.json" || name == "yarn.lock" || name == "pnpm-lock.yaml":
 		return name
 	case name == "poetry.lock" || name == "uv.lock":
 		return "lock"
@@ -126,6 +158,10 @@ func vulnPinnedFile(kind string, b []byte, rel string, private []string) []pinne
 		return vulnPinnedGoMod(b, rel, private)
 	case "package-lock.json":
 		return vulnPinnedNpm(b, rel)
+	case "yarn.lock":
+		return vulnPinnedYarn(b, rel)
+	case "pnpm-lock.yaml":
+		return vulnPinnedPnpm(b, rel)
 	case "lock":
 		var out []pinned
 		for _, m := range lockPkg.FindAllStringSubmatch(string(b), -1) {
@@ -170,6 +206,44 @@ func vulnPinnedNpm(b []byte, rel string) []pinned {
 		p := lf.Packages[k]
 		if i := strings.LastIndex(k, "node_modules/"); i >= 0 && p.Version != "" && strings.HasPrefix(p.Resolved, "https://registry.npmjs.org/") {
 			out = append(out, pinned{"npm", k[i+len("node_modules/"):], p.Version, rel, 0})
+		}
+	}
+	return out
+}
+
+var (
+	// "@scope/name@^1.0.0", name@^1.2.3:  then, further down the entry,  version "1.2.3" (yarn 1)  or  version: 1.2.3 (yarn 2+)
+	yarnEntry = regexp.MustCompile(`^"?(@?[^@"\s]+)@[^\n]*:\n(?:.*\n)*?  version:? "?([^"\s]+)`)
+	// /name/1.2.3: (pnpm 5)   /@scope/name@1.2.3(peer@1): (6 to 8)   '@scope/name@1.2.3': (9), with the line that follows
+	pnpmEntry = regexp.MustCompile(`(?m)^  '?/?((?:@[^/@'\s]+/)?[^/@'\s]+)[@/](\d[^:'(\s_]*)[^\n]*:[ \t]*\r?\n(.*)`)
+)
+
+// vulnPinnedYarn reads yarn.lock. Yarn 1 records each package's URL, and only the public registry's are kept; in a
+// yarn 2+ lock only packages of the npm registry are kept (not workspaces, patches, git or file dependencies).
+func vulnPinnedYarn(b []byte, rel string) []pinned {
+	var out []pinned
+	for _, e := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n\n") {
+		m := yarnEntry.FindStringSubmatch(e + "\n")
+		public := strings.Contains(e, "\n  resolved \"https://registry.yarnpkg.com/") || strings.Contains(e, "\n  resolved \"https://registry.npmjs.org/") ||
+			!strings.Contains(e, "\n  resolved ") && strings.Contains(e, "\n  resolution: \"") && strings.Contains(e, "@npm:")
+		if m != nil && public {
+			out = append(out, pinned{"npm", m[1], m[2], rel, 0})
+		}
+	}
+	return out
+}
+
+// vulnPinnedPnpm reads the packages section of pnpm-lock.yaml; an entry with its own tarball did not come from the
+// default registry and is left out.
+func vulnPinnedPnpm(b []byte, rel string) []pinned {
+	s := string(b)
+	if i := strings.Index(s, "\nsnapshots:"); i >= 0 { // pnpm 9 repeats every package there, without its resolution
+		s = s[:i]
+	}
+	var out []pinned
+	for _, m := range pnpmEntry.FindAllStringSubmatch(s, -1) {
+		if !strings.Contains(m[3], "tarball:") {
+			out = append(out, pinned{"npm", m[1], m[2], rel, 0})
 		}
 	}
 	return out
@@ -318,7 +392,7 @@ func vulnDetails(client *http.Client, hits map[int][]string) (map[string]*osvVul
 	var wg sync.WaitGroup
 	var firstErr error
 	slots := make(chan struct{}, 8)
-	for id := range detail {
+	for _, id := range sortedKeys(detail) { // a copy of the keys: the goroutines write to the map while this loop runs
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -396,8 +470,8 @@ func (q *Q) addVulns(c *CheckResult) {
 			return
 		}
 	}
-	deps := pinnedDeps(q.root, cfg)
-	c.Dependencies = &DepCheck{Packages: len(deps)}
+	deps, skipped := pinnedDeps(q.root, cfg)
+	c.Dependencies = &DepCheck{Packages: len(deps), Skipped: skipped}
 	fs, err := vulnFindings(deps)
 	if err != nil {
 		c.Dependencies.Error = err.Error()

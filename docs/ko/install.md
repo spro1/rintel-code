@@ -29,7 +29,7 @@ macOS에서 브라우저로 받은 바이너리는 격리 표시가 붙어 처�
 없습니다"). 위처럼 `curl`로 받으면 생기지 않고, 이미 막혔다면 `xattr -d com.apple.quarantine /usr/local/bin/rintel`을 한 번
 실행합니다.
 
-**Go로 설치** (1.27.4 이상): `go install github.com/spro1/rintel-code/cmd/rintel@latest` → `$(go env GOPATH)/bin`에 설치됩니다.
+**Go로 설치** (1.27.5 이상): `go install github.com/spro1/rintel-code/cmd/rintel@latest` → `$(go env GOPATH)/bin`에 설치됩니다.
 
 **소스에서 빌드**: `git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
 

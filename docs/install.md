@@ -29,7 +29,7 @@ On macOS, a binary downloaded with a browser is quarantined and refused at first
 the developer cannot be verified"). Downloading with `curl` as above avoids it; otherwise run
 `xattr -d com.apple.quarantine /usr/local/bin/rintel` once.
 
-**With Go** (1.27.4+): `go install github.com/spro1/rintel-code/cmd/rintel@latest` puts it in `$(go env GOPATH)/bin`.
+**With Go** (1.27.5+): `go install github.com/spro1/rintel-code/cmd/rintel@latest` puts it in `$(go env GOPATH)/bin`.
 
 **From source**: `git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
 

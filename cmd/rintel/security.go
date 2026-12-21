@@ -3,7 +3,10 @@ package main
 import (
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -160,21 +163,28 @@ func secEnvLang(base string) string {
 // securityFindings reads the given source files (paths relative to root) and returns one finding per rule and line.
 // Messages never quote the line: a report must not spread the secret it found.
 func securityFindings(root string, paths []string) []Finding {
-	var out []Finding
-	for _, path := range paths {
+	perFile := make([][]Finding, len(paths)) // files are read side by side; the findings keep the order of paths
+	slots := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var wg sync.WaitGroup
+	for i, path := range paths {
 		lang := secLang(path)
 		if lang == "" || testPath.MatchString(path) || generatedPath.MatchString(path) {
 			continue
 		}
-		b, ok := readRegular(root, path, 2<<20) // not a link; gone since the scan or too large to be hand-written: skipped
-		if !ok {
-			continue
-		}
-		if todo := secActiveRules(strings.ToLower(string(b)), lang); len(todo) > 0 {
-			out = append(out, secFileFindings(path, lang, string(b), todo)...)
-		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			b, ok := readRegular(root, path, 2<<20) // not a link; gone since the scan or too large to be hand-written: skipped
+			if !ok {
+				return
+			}
+			if todo := secActiveRules(strings.ToLower(string(b)), lang); len(todo) > 0 {
+				perFile[i] = secFileFindings(path, lang, string(b), todo)
+			}
+		})
 	}
-	return out
+	wg.Wait()
+	return slices.Concat(perFile...)
 }
 
 // secActiveRules keeps of each rule the patterns for lang whose cheap filter matches the lower-cased file text.

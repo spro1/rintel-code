@@ -78,7 +78,7 @@ func (q *Q) Report(lang string, withSource bool) ([]byte, error) {
 	if d.Metrics, err = q.Metrics(); err != nil {
 		return nil, err
 	}
-	if d.Checks, err = q.Checks(); err != nil {
+	if d.Checks, err = q.checksWith(d.Metrics); err != nil {
 		return nil, err
 	}
 	d.Thresholds = loadConfig(q.root).Thresholds

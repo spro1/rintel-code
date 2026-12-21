@@ -157,6 +157,13 @@ func writeChecks(w io.Writer, c *CheckResult) {
 	if len(c.Disabled) > 0 { // a gate that was switched off should not look like a gate that passed
 		fmt.Fprintf(w, tr("\nswitched off in .ri/config.json: %s\n", "\n.ri/config.json에서 끈 규칙: %s\n"), strings.Join(c.Disabled, ", "))
 	}
+	if c.Accepted > 0 { // the same goes for findings that were accepted
+		fmt.Fprintf(w, tr("\naccepted in .ri/baseline.json and not shown: %d (--no-baseline shows them)\n", "\n.ri/baseline.json에 기록되어 표시하지 않은 항목: %d건 (--no-baseline으로 전체 표시)\n"), c.Accepted)
+	}
+	if c.BaselineFixed > 0 {
+		fmt.Fprintf(w, tr("%d accepted finding(s) are gone from the code: `rintel check --update-baseline` keeps them from coming back.\n",
+			"기록된 항목 %d건이 코드에서 사라졌습니다. `rintel check --update-baseline`으로 갱신하면 다시 생기지 않게 막을 수 있습니다.\n"), c.BaselineFixed)
+	}
 	passed := 0
 	for _, r := range c.Rules {
 		if r.Count == 0 {

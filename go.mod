@@ -1,9 +1,9 @@
 module github.com/spro1/rintel-code
 
-go 1.27.4
+go 1.27.5
 
 require (
-	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/modelcontextprotocol/go-sdk v1.9.1
 	modernc.org/sqlite v1.63.0
 )
 
