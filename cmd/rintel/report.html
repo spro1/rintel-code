@@ -8,11 +8,13 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%230f47ad'/><path d='M9 10L23 9M9 10L16 23M23 9L16 23' stroke='%23fff' stroke-width='2.2' stroke-opacity='.7'/><circle cx='9' cy='10' r='3.6' fill='%23fff'/><circle cx='23' cy='9' r='3.6' fill='%23fff'/><circle cx='16' cy='23' r='4.4' fill='%2393baff' stroke='%23fff' stroke-width='2'/></svg>">
 <title>rintel report</title>
 <style>
-:root { --bg:#fff; --chrome:#f3f4f6; --alt:#f8f9fb; --ink:#1b1f24; --muted:#4f5861; --line:#c3c7cd; --soft:#dde0e4; --link:#0f47ad; --sel:#dbe7ff; --selink:#1b1f24; --ok:#2f7a4c; --track:#d3d7dc; --warn:#7a4200; --warnbg:#fff0cc; --bad:#b3261e; --node:#fff; --edge:#6b7480;
+:root { color-scheme: light; --bg:#fff; --chrome:#f3f4f6; --alt:#f8f9fb; --ink:#1b1f24; --muted:#4f5861; --line:#c3c7cd; --soft:#dde0e4; --link:#0f47ad; --sel:#dbe7ff; --selink:#1b1f24; --ok:#2f7a4c; --track:#d3d7dc; --warn:#7a4200; --warnbg:#fff0cc; --bad:#b3261e; --node:#fff; --edge:#6b7480;
   --sans:-apple-system,"Segoe UI","Apple SD Gothic Neo","Malgun Gothic",sans-serif; --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { --bg:#15171a; --chrome:#1e2125; --alt:#1a1c20; --ink:#eceef1; --muted:#aab2bc; --line:#3d434a; --soft:#2c3137; --link:#93baff; --sel:#27406e; --selink:#fff; --ok:#63b583; --track:#3d434a; --warn:#f3bd66; --warnbg:#3b2f14; --bad:#ff8f85; --node:#1e2125; --edge:#98a1ac; } }
-:root[data-theme=dark] { --bg:#15171a; --chrome:#1e2125; --alt:#1a1c20; --ink:#eceef1; --muted:#aab2bc; --line:#3d434a; --soft:#2c3137; --link:#93baff; --sel:#27406e; --selink:#fff; --ok:#63b583; --track:#3d434a; --warn:#f3bd66; --warnbg:#3b2f14; --bad:#ff8f85; --node:#1e2125; --edge:#98a1ac; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) { color-scheme: dark; --bg:#15171a; --chrome:#1e2125; --alt:#1a1c20; --ink:#eceef1; --muted:#aab2bc; --line:#3d434a; --soft:#2c3137; --link:#93baff; --sel:#27406e; --selink:#fff; --ok:#63b583; --track:#3d434a; --warn:#f3bd66; --warnbg:#3b2f14; --bad:#ff8f85; --node:#1e2125; --edge:#98a1ac; } }
+:root[data-theme=dark] { color-scheme: dark; --bg:#15171a; --chrome:#1e2125; --alt:#1a1c20; --ink:#eceef1; --muted:#aab2bc; --line:#3d434a; --soft:#2c3137; --link:#93baff; --sel:#27406e; --selink:#fff; --ok:#63b583; --track:#3d434a; --warn:#f3bd66; --warnbg:#3b2f14; --bad:#ff8f85; --node:#1e2125; --edge:#98a1ac; }
 * { box-sizing: border-box; }
+/* scrollbars: thin, in the theme's grey, darker under the pointer */
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; } *:hover { scrollbar-color: color-mix(in srgb, var(--muted) 80%, transparent) transparent; }
 html, body { height: 100%; }
 body { margin: 0; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); }
 a, .lk { color: var(--link); } .lk { background: none; border: 0; padding: 0; font: inherit; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
@@ -27,11 +29,11 @@ input[type=search] { padding: 6px 9px; border: 1px solid var(--line); border-rad
 .btn { padding: 6px 10px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--ink); font: inherit; cursor: pointer; }
 footer { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 5px 14px; background: var(--chrome); border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
 main { flex: 1; min-height: 0; overflow: auto; }
-.page { max-width: 1200px; margin: 0 auto; padding: 22px 28px 56px; }
+.page { max-width: 1200px; margin: 0 auto; padding: 22px 28px 56px; overflow-wrap: anywhere; } /* a long name or line of code wraps instead of pushing the page wider */
 h1 { margin: 0 0 4px; font-size: 23px; font-weight: 650; } h2 { margin: 36px 0 4px; font-size: 17px; font-weight: 650; } h2 + p, h1 + p { margin: 0 0 12px; color: var(--muted); font-size: 13.5px; max-width: 78ch; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { padding: 7px 11px; border: 1px solid var(--soft); text-align: left; vertical-align: top; }
-td.num, th.num { width: 1%; }
+td.num, th.num { width: 1%; } td:first-child:not(.num) { min-width: min(220px, 40vw); } /* the name column keeps room when the rest is numbers */
 tbody tr:hover { background: var(--sel) !important; }
 .over { color: var(--bad); font-weight: 650; } .warnv { color: var(--warn); font-weight: 600; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 14px 0 10px; } .btn[aria-pressed=true] { font-weight: 600; border-color: var(--ink); }
@@ -39,12 +41,12 @@ tbody tr:hover { background: var(--sel) !important; }
 th .ab { display: block; font-weight: 400; font-size: 11.5px; color: var(--muted); }
 thead th, tfoot td { background: var(--chrome); border-color: var(--line); font-weight: 600; white-space: nowrap; }
 tbody tr:nth-child(even) { background: var(--alt); }
-.scroll { overflow-x: auto; }
+.scroll { overflow-x: auto; } @media (max-width: 700px) { .scroll > table { min-width: 620px; } } /* on a phone a table scrolls sideways instead of crushing its text columns */ .scroll.wide { overflow: auto; max-height: calc(100vh - 150px); } .scroll.wide thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line); } .scroll.wide.sticky thead th:first-child { z-index: 3; }
 /* On a wide screen tables fit, so the page scrolls instead of the table and the column titles can stay in view. */
-@media (min-width: 1000px) { .scroll:not(.wide) { overflow: visible; } .scroll:not(.wide) thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line); } .sticky thead th:first-child { z-index: 3; } }
+@media (min-width: 1000px) { .page .scroll:not(.wide) { overflow: visible; } .page .scroll:not(.wide) thead th { position: sticky; top: 0; z-index: 2; box-shadow: 0 1px 0 var(--line); } .sticky thead th:first-child { z-index: 3; } }
 .sticky th:first-child, .sticky td:first-child { position: sticky; left: 0; z-index: 1; border-right: 1px solid var(--line); } /* the name stays while the numbers scroll */
 .sticky tbody td:first-child { background: var(--bg); } .sticky tbody tr:nth-child(even) td:first-child { background: var(--alt); }
-.api table { table-layout: fixed; width: 100%; } .api td { overflow-wrap: anywhere; }
+.api table { table-layout: fixed; width: 100%; min-width: 640px; } .api td { overflow-wrap: anywhere; }
 .bar { height: 9px; min-width: 90px; background: var(--track); } .bar i { display: block; height: 100%; background: var(--ok); }
 .guess { background: var(--warnbg); color: var(--warn); padding: 0 4px; white-space: nowrap; }
 .tag { color: var(--muted); font-size: 12px; margin-left: 8px; white-space: nowrap; }
@@ -75,18 +77,18 @@ th.s { cursor: pointer; user-select: none; } th.s:hover { text-decoration: under
 details { margin-top: 10px; font-size: 13px; color: var(--muted); } details dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 6px 0 0; } details dt { color: var(--ink); font-weight: 600; } details dd { margin: 0; }
 /* explorer (IDE panes) */
 .ide { height: 100%; display: grid; grid-template-columns: 260px 380px minmax(0, 1fr); }
-.ide > * { min-height: 0; overflow: auto; border-right: 1px solid var(--line); } .ide > *:last-child { border-right: 0; } .ide > nav { overflow-x: hidden; }
+.ide > * { min-height: 0; overflow: auto; overflow-wrap: anywhere; border-right: 1px solid var(--line); } .ide > *:last-child { border-right: 0; } .ide .scroll > table { min-width: 520px; } .ide > nav { overflow-x: hidden; }
 @media (max-width: 900px) { .ide { grid-template-columns: 1fr; height: auto; } .ide > * { border-right: 0; border-bottom: 1px solid var(--line); max-height: 50vh; } }
 .row { display: flex; gap: 7px; width: 100%; padding: 5px 14px; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; align-items: baseline; }
 .row:hover { background: var(--chrome); } .row[aria-current=true] { background: var(--sel); color: var(--selink); }
-.row .k { width: 14px; flex: none; font-size: 12px; color: var(--muted); } .row .c { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+.row .k { width: 14px; flex: none; font-size: 12px; color: var(--muted); } .row .c { margin-left: auto; flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
 .hd { padding: 6px 14px 4px; font-size: 12px; color: var(--muted); }
 .mrow { display: grid; grid-template-columns: minmax(0, 1fr) 44px 48px; gap: 0 10px; }
 .sub { padding: 10px 14px; border-bottom: 1px solid var(--soft); }
 .tabs { display: flex; flex-wrap: wrap; gap: 2px; padding: 0 12px; border-bottom: 1px solid var(--line); }
 .tabs .tab { border-radius: 4px 4px 0 0; margin-bottom: -1px; color: var(--muted); } .tabs .tab[aria-selected=true] { border-color: var(--line); border-bottom-color: var(--bg); background: var(--bg); color: var(--ink); font-weight: 600; }
 .tree { font-family: var(--mono); font-size: 13px; padding: 6px 0; }
-.tree .g { display: flex; gap: 6px; padding: 5px 14px; align-items: baseline; } .tree .g.top { font: 650 14px var(--sans); padding-top: 10px; }
+.tree .g { display: flex; gap: 6px; padding: 5px 14px; align-items: baseline; } .tree .g > .muted, .tree .g > .tag { flex: none; white-space: nowrap; } .tree .g.top { font: 650 14px var(--sans); padding-top: 10px; }
 .tree .u { display: grid; grid-template-columns: 14px 44px minmax(0, 1fr); gap: 0 10px; padding: 4px 14px; align-items: baseline; } .tree .u:hover { background: var(--chrome); }
 .brand { display: inline-flex; align-items: center; gap: 7px; font-size: 15px; letter-spacing: .2px; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 14px 0 4px; }
@@ -642,7 +644,7 @@ function metricsView() {
     treemap(),
     el("div", { style: "display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:22px 0 8px" }, chip("class", L("Classes", "클래스")), chip("method", L("Methods", "메서드")), chip("package", L("Packages", "패키지")), chip("file", L("Files", "파일")),
       filter, el("label", { style: "margin-left:6px" }, test, " ", L("include test and generated code", "테스트·생성 코드 포함")), muted(`${fmt(rows.length)} ${L("rows", "행")}`)),
-    el("div", { class: "scroll sticky" }, el("table", {},
+    el("div", { class: "scroll sticky wide" }, el("table", {},
       el("thead", {}, el("tr", {}, sc.cols.map(([k, t, ab], i) => el("th", { class: "s" + (i ? " num" : ""), tabindex: 0, "aria-sort": k === key ? (dir < 0 ? "descending" : "ascending") : null, onclick: () => { ms.sort[ms.scope] = [k, k === key ? -dir : i ? -1 : 1]; render(); } }, t, k === key ? (dir < 0 ? " ▼" : " ▲") : "", ab && el("span", { class: "ab" }, ab))))),
       el("tbody", {}, rows.slice(0, 500).map(r => el("tr", {}, sc.cols.map(([k, , , th], i) => el("td", { class: i ? "num" + (th != null && r[k] > th ? (r[k] > 2 * th ? " over" : " warnv") : "") : null, style: i ? null : "white-space:nowrap" }, cell(r, k)))))))),
     el("p", { class: "note" }, el("span", { class: "warnv" }, L("Amber", "주황")), L(" = above the check limit, ", " = 점검 기준 초과, "), el("span", { class: "over" }, L("red", "빨강")), L(" = more than twice the limit. Click a column title to sort.", " = 기준의 2배 초과. 열 제목을 누르면 정렬됩니다.")),
@@ -655,6 +657,15 @@ function depsView() {
   const d = deps(), ps = [...d.P.values()];
   const order = layout(ps.map(p => ({ id: p.name, label: p.name })), [...d.pd.values()]).cols.flat().filter(n => !n.dummy).map(n => n.id);
   const cell = (a, b) => d.pd.get(a + ">" + b);
+  // The matrix has a cell per pair of packages: past a few dozen it is neither readable nor cheap (900 packages are 800,000 cells).
+  // Keep the packages in cycles and the most connected ones, in the same order.
+  let shown = order;
+  if (order.length > 60) {
+    const deg = new Map();
+    for (const e of d.pd.values()) for (const p of [e.s, e.t]) deg.set(p, (deg.get(p) || 0) + (e.cyc ? 1e6 : 1));
+    const keep = new Set([...order].sort((a, b) => (deg.get(b) || 0) - (deg.get(a) || 0)).slice(0, 60));
+    shown = order.filter(p => keep.has(p));
+  }
   const detail = () => {
     if (sel.edge && d.pd.get(sel.edge)) {
       const e = d.pd.get(sel.edge);
@@ -679,13 +690,15 @@ function depsView() {
     el("h2", {}, L("Dependency matrix", "의존성 매트릭스")),
     el("p", {}, L("Row depends on column. Packages are ordered so dependencies fall above the diagonal; a highlighted cell below it goes against that order, which is what a cycle looks like.", "행이 열에 의존합니다. 의존이 대각선 위에 오도록 정렬했고, 대각선 아래에 강조된 칸은 그 순서를 거스르는 의존입니다. 순환이 있으면 여기에 나타납니다.")),
     el("div", { class: "scroll wide" }, el("table", { class: "dsm" },
-      el("thead", {}, el("tr", {}, el("th", { class: "l" }, ""), order.map((p, i) => el("th", { title: plabel(p) }, String(i + 1))))),
-      el("tbody", {}, order.map((a, i) => el("tr", {}, el("th", { class: "l" }, `${i + 1}  `, pkgBtn(a)), order.map((b, j) => {
+      el("thead", {}, el("tr", {}, el("th", { class: "l" }, ""), shown.map((p, i) => el("th", { title: plabel(p) }, String(i + 1))))),
+      el("tbody", {}, shown.map((a, i) => el("tr", {}, el("th", { class: "l" }, `${i + 1}  `, pkgBtn(a)), shown.map((b, j) => {
         const e = cell(a, b);
         const td = el("td", { class: (i === j ? "d" : e && j < i ? "up c" : e ? "c" : "") + (e && sel.edge === e.key ? " sel" : ""), tabindex: e ? 0 : null }, i === j ? "" : e ? String(e.w) : "");
         if (e) td.addEventListener("click", () => { sel.edge = e.key; sel.pkg = null; render(); });
         return td;
       })))))),
+    shown.length < order.length && el("p", { class: "note" }, L(`Showing ${shown.length} of ${order.length} packages: those in a cycle first, then the most connected. \`rintel deps --format json\` has every dependency.`,
+      `패키지 ${order.length}개 중 ${shown.length}개만 표시합니다: 순환에 포함된 것 먼저, 그다음 연결이 많은 순. 전체 의존은 \`rintel deps --format json\`에 있습니다.`)),
     el("h2", {}, L("Coupling", "결합도")),
     el("p", {}, L("Used by = classes outside that depend on it. Uses = classes outside it depends on. Instability = uses / (used by + uses): 0 is depended on by everything, 1 depends on everything.", "의존받음 = 이 패키지에 의존하는 바깥 클래스 수. 의존함 = 이 패키지가 의존하는 바깥 클래스 수. 불안정도 = 의존함 / (의존받음 + 의존함): 0이면 모두가 기대는 쪽, 1이면 모두에게 기대는 쪽.")),
     table([L("Package", "패키지"), { t: L("Classes", "클래스"), num: 1 }, { t: L("Used by", "의존받음"), num: 1 }, { t: L("Uses", "의존함"), num: 1 }, { t: L("Instability", "불안정도"), num: 1 }],

@@ -79,7 +79,7 @@ curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_dar
 sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 ```
 
-With Go 1.27.4+: `go install github.com/spro1/rintel-code/cmd/rintel@latest`. From source:
+With Go 1.27.5+: `go install github.com/spro1/rintel-code/cmd/rintel@latest`. From source:
 `git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
 [docs/install.md](docs/install.md) has every system, checksum verification, and the setup of each language.
 
@@ -171,6 +171,7 @@ There is no separate scan step. Every command refreshes the index when files cha
 | `rintel scan` | refresh the index by hand (`--full` rebuilds it) |
 | `rintel mcp` | MCP server on stdio |
 | `rintel doctor` | which languages can be analyzed on this machine |
+| `rintel help [command]` | the usage, or one command's part of it (`rintel check --help` does the same) |
 
 - **Symbols** are written the way rintel prints them: `UserService.createUser`,
   `"UserService.createUser(String)"`, `web.Server.handle` (Go: package), `service.UserService.create`
@@ -179,6 +180,11 @@ There is no separate scan step. Every command refreshes the index when files cha
 - **Language**: `--lang en|ko`, or `RINTEL_LANG`, else the system locale.
 - **Switched-off rules** are listed at the end of `rintel check`, so a disabled gate does not look like a passed one.
 - **Other flags**: `-C <dir>` sets the repository root; `--no-scan` answers from the existing index.
+- **Large repositories**: modules of one language are analyzed four at a time; `RINTEL_JOBS=1` uses less memory and
+  takes longer, a higher number the reverse. `RINTEL_PROFILE=cpu.prof rintel <command>` writes a CPU profile
+  (`go tool pprof`) to attach when something is slow. The HTML report holds every symbol and edge: a 76 MB one
+  (5,000 files) opens in about a second, and past 250 MB `rintel report` suggests narrowing it with `exclude` in
+  `.ri/config.json`. Its dependency matrix shows the 60 most connected packages when there are more.
 - **Exit codes**: 0 ok, 1 symbol not found or check failed, 2 usage error, 3 analysis error.
 
 </details>
@@ -191,6 +197,7 @@ There is no separate scan step. Every command refreshes the index when files cha
 rintel check                                   # fail the build on any warning
 rintel check --category security               # one group: security or quality
 rintel check --changed-since origin/main       # only files this branch touched
+rintel check --update-baseline                 # accept today's findings (.ri/baseline.json): from now on only new ones fail
 rintel check --format sarif > rintel.sarif     # for a code-scanning dashboard
 rintel impact --base origin/main --format md   # a pull-request comment
 ```
@@ -271,9 +278,12 @@ version that fixes it.
   matching `GOPRIVATE` and npm packages from a private registry are not sent.
 - **Without a network**: the other checks still run, a message says the dependency check was not done, and the exit
   code is 3, so a CI gate does not pass on an unchecked build.
-- **What is read**: `go.mod`, `package-lock.json`, `requirements*.txt`, `poetry.lock`, `uv.lock`, and the artifacts
+- **What is read**: `go.mod`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, and the artifacts
   named in Maven and Gradle build files.
-- **Not covered**: yarn and pnpm locks, version ranges, transitive Java dependencies.
+- **pnpm and yarn 2+ locks** do not record which registry a package came from. When an npm registry is configured
+  (`.npmrc` or `.yarnrc.yml` next to the lock, at the root or in your home directory) the lock is not looked up, and
+  rintel names it (`skipped` in the JSON), so private package names are never sent by mistake.
+- **Not covered**: version ranges, transitive Java dependencies.
 - A hit means the version is affected, not that the vulnerable code is reached.
 
 </details>
@@ -486,7 +496,9 @@ top-level declarations of one file, and a "package" is a Go package or a directo
   gorilla/mux, fiber and httprouter.
 - An interface call links to the interface method (a fact) and, when five or fewer types implement it, to their
   methods as well (inferred).
-- Calls through function values are `dynamic-call`. Route-group prefixes are not joined.
+- Calls through function values are `dynamic-call`.
+- Route groups (`Group("/api")`, `PathPrefix`, chi's `Route`) are joined into the endpoint path when the group and
+  its routes are in one function; a group handed to another function registers there without its prefix.
 - `vendor/` and `testdata/` are skipped; cgo-only files are not read.
 
 </details>
@@ -580,7 +592,8 @@ as the Java adapter was before it was split: they are the next to split.
 
 - [ ] Release binaries, so Go is not needed to install
 - [ ] A packaged Codex plugin (today: `codex mcp add rintel -- rintel mcp`, and the skill files by hand)
-- [ ] `--vulns`: transitive Java dependencies, yarn and pnpm locks
+- [ ] `--vulns`: transitive Java dependencies
+- [x] `--vulns`: yarn and pnpm locks
 - [ ] MyBatis mapper XML and JPA entities
 - [ ] Windows verification
 - [x] Kotlin, C#, Rust, Ruby, PHP, C, C++ and Scala, from syntax

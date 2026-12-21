@@ -1235,7 +1235,7 @@ func TestVulnerableDependencies(t *testing.T) {
 		"node_modules/lodash":{"version":"4.17.0","resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.0.tgz"},
 		"node_modules/@corp/secret":{"version":"1.0.0","resolved":"https://npm.corp.example/secret-1.0.0.tgz"}}}`), 0o644)
 	t.Setenv("GOPRIVATE", "corp.example")
-	deps := pinnedDeps(dir, &Config{})
+	deps, _ := pinnedDeps(dir, &Config{})
 	var names []string
 	for _, d := range deps {
 		names = append(names, d.eco+" "+d.name+" "+d.version)
@@ -1306,7 +1306,7 @@ func TestHostileNamesAndLinks(t *testing.T) {
 	if fs := securityFindings(dir, []string{".env"}); len(fs) != 0 {
 		t.Errorf("read a secret through a link: %+v", fs)
 	}
-	if deps := pinnedDeps(dir, &Config{}); len(deps) != 0 {
+	if deps, _ := pinnedDeps(dir, &Config{}); len(deps) != 0 {
 		t.Errorf("read dependencies through a link: %+v", deps)
 	}
 }
@@ -1403,5 +1403,134 @@ func TestMCPTools(t *testing.T) {
 		if b, _ := json.Marshal(r.StructuredContent); !strings.Contains(string(b), c.want) {
 			t.Errorf("%s: %.300s lacks %s", c.tool, b, c.want)
 		}
+	}
+}
+
+func TestVulnYarnAndPnpmLocks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir()) // the user's own .npmrc must not decide the result
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		os.MkdirAll(filepath.Dir(filepath.Join(dir, rel)), 0o755)
+		os.WriteFile(filepath.Join(dir, rel), []byte(body), 0o644)
+	}
+	write("v1/yarn.lock", `# yarn lockfile v1
+
+"@babel/core@^7.0.0", "@babel/core@^7.1.0":
+  version "7.12.3"
+  resolved "https://registry.yarnpkg.com/@babel/core/-/core-7.12.3.tgz#1b436"
+  dependencies:
+    version "9.9.9"
+
+lodash@^4.17.0:
+  version "4.17.0"
+  resolved "https://registry.npmjs.org/lodash/-/lodash-4.17.0.tgz#93f4"
+
+"@corp/secret@^1.0.0":
+  version "1.0.0"
+  resolved "https://npm.corp.example/secret-1.0.0.tgz"
+`)
+	write("berry/yarn.lock", `__metadata:
+  version: 8
+
+"left-pad@npm:^1.3.0":
+  version: 1.3.0
+  resolution: "left-pad@npm:1.3.0"
+
+"app@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "app@workspace:."
+`)
+	write("p9/pnpm-lock.yaml", `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      express:
+        specifier: ^4.17.0
+        version: 4.17.1
+packages:
+
+  '@types/node@20.1.0':
+    resolution: {integrity: sha512-a}
+
+  express@4.17.1:
+    resolution: {integrity: sha512-b}
+
+  '@corp/secret@2.0.0':
+    resolution: {integrity: sha512-c, tarball: https://npm.corp.example/secret-2.0.0.tgz}
+
+snapshots:
+
+  '@corp/secret@2.0.0': {}
+`)
+	write("p6/pnpm-lock.yaml", "lockfileVersion: '6.0'\npackages:\n\n  /react-dom@18.2.0(react@18.2.0):\n    resolution: {integrity: sha512-d}\n\n  /is-odd/3.0.1:\n    resolution: {integrity: sha512-e}\n")
+	write("private/pnpm-lock.yaml", "packages:\n\n  hidden@1.0.0:\n    resolution: {integrity: sha512-f}\n")
+	write("private/.npmrc", "registry=https://npm.corp.example/\n")
+	deps, skipped := pinnedDeps(dir, &Config{})
+	var names []string
+	for _, d := range deps {
+		names = append(names, d.name+" "+d.version)
+	}
+	sort.Strings(names)
+	if got, want := strings.Join(names, ", "), "@babel/core 7.12.3, @types/node 20.1.0, express 4.17.1, is-odd 3.0.1, left-pad 1.3.0, lodash 4.17.0, react-dom 18.2.0"; got != want {
+		t.Errorf("pinned:\n%s\nwant:\n%s", got, want)
+	}
+	if len(skipped) != 1 || skipped[0] != "private/pnpm-lock.yaml" {
+		t.Errorf("skipped = %v, want the lock under a configured registry", skipped)
+	}
+}
+
+func TestBaseline(t *testing.T) {
+	root := t.TempDir()
+	os.MkdirAll(filepath.Join(root, ".ri"), 0o755)
+	rules := []RuleSummary{{ID: "sql-concatenation"}, {ID: "complex-method"}, {ID: "hardcoded-secret"}}
+	old := &CheckResult{Rules: rules, Findings: []Finding{
+		{Rule: "sql-concatenation", Severity: "warning", Symbol: "go:x.Find", File: "x.go", Line: 10},
+		{Rule: "complex-method", Severity: "warning", Symbol: "go:x.Big", File: "x.go", Line: 40},
+		{Rule: "hardcoded-secret", Severity: "warning", File: "app.yml", Line: 3, Message: "a password"},
+	}}
+	if n, err := writeBaseline(root, old); n != 3 || err != nil {
+		t.Fatalf("writeBaseline = %d, %v", n, err)
+	}
+	// later: lines moved, Big was fixed, Find got a second statement, the settings file a second kind of secret
+	now := &CheckResult{Rules: rules, Findings: []Finding{
+		{Rule: "sql-concatenation", Severity: "warning", Symbol: "go:x.Find", File: "x.go", Line: 15},
+		{Rule: "sql-concatenation", Severity: "warning", Symbol: "go:x.Find", File: "x.go", Line: 19},
+		{Rule: "hardcoded-secret", Severity: "warning", File: "app.yml", Line: 7, Message: "a password"},
+		{Rule: "hardcoded-secret", Severity: "warning", File: "app.yml", Line: 9, Message: "a token"},
+	}}
+	if err := applyBaseline(root, now); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, f := range now.Findings {
+		got = append(got, fmt.Sprintf("%s:%d", f.Rule, f.Line))
+	}
+	if strings.Join(got, " ") != "sql-concatenation:19 hardcoded-secret:9" || now.Accepted != 2 || now.BaselineFixed != 1 || now.Warnings != 2 || now.Rules[0].Count != 1 {
+		t.Errorf("left %v, accepted %d, fixed %d, warnings %d, rule count %d", got, now.Accepted, now.BaselineFixed, now.Warnings, now.Rules[0].Count)
+	}
+	os.WriteFile(baselinePath(root), []byte("{not json"), 0o644)
+	if err := applyBaseline(root, now); err == nil {
+		t.Error("a broken baseline must be an error, not a gate that accepts nothing or everything")
+	}
+}
+
+func TestGoRouteGroups(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	dir := copyDemo(t, "testdata/goroutes")
+	q := &Q{dir, mustScan(t, dir, false)}
+	api, err := q.APISpec("", 0, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range api.Endpoints {
+		got = append(got, e.Method+" "+e.Path+" "+short(e.Handler))
+	}
+	sort.Strings(got)
+	want := "GET /api/admin goroutes.admin, GET /api/users goroutes.list, GET /api/users/{id} goroutes.show, GET /health goroutes.health, GET /v2/users goroutes.list, POST /api/users goroutes.create"
+	if strings.Join(got, ", ") != want {
+		t.Errorf("endpoints:\n%s\nwant:\n%s", strings.Join(got, ", "), want)
 	}
 }

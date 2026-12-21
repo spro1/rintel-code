@@ -78,7 +78,7 @@ curl -L https://github.com/spro1/rintel-code/releases/latest/download/rintel_dar
 sudo mv rintel_darwin_arm64/rintel /usr/local/bin/
 ```
 
-Go 1.27.4 이상이 있으면 `go install github.com/spro1/rintel-code/cmd/rintel@latest`, 소스에서는
+Go 1.27.5 이상이 있으면 `go install github.com/spro1/rintel-code/cmd/rintel@latest`, 소스에서는
 `git clone https://github.com/spro1/rintel-code && cd rintel-code && make build`.
 시스템별 설치, 체크섬 확인, 언어별 준비는 [docs/ko/install.md](docs/ko/install.md)에 있습니다.
 
@@ -169,6 +169,7 @@ rintel report --open   # HTML 보고서
 | `rintel scan` | 인덱스 수동 갱신 (`--full`은 처음부터 다시) |
 | `rintel mcp` | MCP 서버 (stdio) |
 | `rintel doctor` | 이 PC에서 분석 가능한 언어 점검 |
+| `rintel help [명령]` | 사용법 전체, 또는 한 명령의 부분만 (`rintel check --help`도 같음) |
 
 - **심볼**은 rintel이 출력하는 형태 그대로 씁니다: `UserService.createUser`,
   `"UserService.createUser(String)"`, `web.Server.handle`(Go: 패키지), `service.UserService.create`
@@ -176,6 +177,11 @@ rintel report --open   # HTML 보고서
 - **출력 형식**: 모든 명령에 `--format json`, 지표에는 `--format csv`. JSON과 MCP 응답은 같은 스키마입니다.
 - **언어**: `--lang en|ko` 또는 `RINTEL_LANG`, 없으면 시스템 로캘을 따릅니다.
 - **그 밖의 옵션**: `-C <디렉터리>`로 저장소 루트 지정, `--no-scan`으로 기존 인덱스만 사용.
+- **큰 저장소**: 같은 언어의 모듈은 네 개씩 동시에 분석합니다. `RINTEL_JOBS=1`은 메모리를 덜 쓰고 더 오래 걸리며,
+  큰 값은 그 반대입니다. `RINTEL_PROFILE=cpu.prof rintel <명령>`은 CPU 프로파일(`go tool pprof`)을 남기므로 느릴 때
+  첨부할 수 있습니다. HTML 보고서는 모든 심볼과 관계를 담습니다. 76 MB짜리(파일 5,000개)는 1초쯤이면 열리고,
+  250 MB를 넘으면 `rintel report`가 `.ri/config.json`의 `exclude`로 범위를 좁히라고 안내합니다. 패키지가 60개를
+  넘으면 의존성 매트릭스는 연결이 많은 60개만 보여 줍니다.
 - **종료 코드**: 0 정상, 1 심볼 없음 또는 점검 실패, 2 사용법 오류, 3 분석 오류.
 
 </details>
@@ -188,6 +194,7 @@ rintel report --open   # HTML 보고서
 rintel check                                   # 경고가 하나라도 있으면 빌드 실패
 rintel check --category security               # 한쪽만: security 또는 quality
 rintel check --changed-since origin/main       # 이 브랜치가 건드린 파일만
+rintel check --update-baseline                 # 지금의 항목을 기록(.ri/baseline.json): 이후로는 새로 생긴 것만 실패
 rintel check --format sarif > rintel.sarif     # 코드 스캐닝 대시보드용
 rintel impact --base origin/main --format md   # PR 코멘트용
 ```
@@ -263,9 +270,12 @@ rintel impact --base origin/main --format md   # PR 코멘트용
   사설 레지스트리의 npm 패키지는 보내지 않습니다.
 - **네트워크가 없을 때**: 다른 점검은 그대로 진행하고, 의존성 검사를 하지 못했다고 알린 뒤 종료 코드 3으로
   끝납니다. 검사하지 못한 빌드가 CI를 통과하지 않게 하기 위해서입니다.
-- **읽는 파일**: `go.mod`, `package-lock.json`, `requirements*.txt`, `poetry.lock`, `uv.lock`, Maven·Gradle 빌드
+- **읽는 파일**: `go.mod`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `requirements*.txt`, `poetry.lock`, `uv.lock`, Maven·Gradle 빌드
   파일에 적힌 아티팩트.
-- **보지 않는 것**: yarn·pnpm 잠금 파일, 버전 범위, Java의 전이 의존성.
+- **pnpm·yarn 2+ 잠금 파일**은 패키지를 어느 레지스트리에서 받았는지 기록하지 않습니다. npm 레지스트리 설정이
+  있으면(잠금 파일 옆, 저장소 루트, 홈 디렉터리의 `.npmrc`나 `.yarnrc.yml`) 그 잠금 파일은 조회하지 않고 이름을
+  알려 줍니다(JSON의 `skipped`). 비공개 패키지 이름이 실수로 전송되지 않게 하기 위해서입니다.
+- **보지 않는 것**: 버전 범위, Java의 전이 의존성.
 - 걸렸다는 것은 그 버전이 영향을 받는다는 뜻이지, 취약한 코드가 실제로 실행된다는 뜻은 아닙니다.
 
 </details>
@@ -470,7 +480,9 @@ Lombok과 컴파일러가 만든 멤버는 제외합니다. Java 밖에서 "클�
   httprouter 라우트.
 - 인터페이스 메서드 호출은 인터페이스 메서드로 연결하고(확정), 구현체가 5개 이하이면 구현 메서드로도
   연결합니다(추정).
-- 함수 값을 통한 호출은 `dynamic-call`입니다. 라우트 그룹의 경로 접두어는 합쳐지지 않습니다.
+- 함수 값을 통한 호출은 `dynamic-call`입니다.
+- 라우트 그룹(`Group("/api")`, `PathPrefix`, chi의 `Route`)의 접두어는 그룹과 라우트가 한 함수 안에 있을 때
+  엔드포인트 경로에 합쳐집니다. 그룹을 다른 함수에 넘기면 그 함수에서는 접두어 없이 등록됩니다.
 - `vendor/`, `testdata/`는 건너뛰고, cgo 전용 파일은 읽지 않습니다.
 
 </details>
@@ -560,7 +572,8 @@ rintel은 자기 저장소를 스스로 점검합니다. Go 코어와 Java·Type
 
 - [ ] 배포용 실행 파일 (Go 없이 설치)
 - [ ] Codex용 플러그인 (지금은 `codex mcp add rintel -- rintel mcp`로 MCP 서버를 쓰고, 스킬 파일은 직접 복사)
-- [ ] `--vulns`: Java 전이 의존성, yarn·pnpm 잠금 파일
+- [ ] `--vulns`: Java 전이 의존성
+- [x] `--vulns`: yarn·pnpm 잠금 파일
 - [ ] MyBatis 매퍼 XML과 JPA 엔티티
 - [ ] Windows 검증
 - [x] Kotlin, C#, Rust, Ruby, PHP, C, C++, Scala 구문 분석

@@ -45,12 +45,15 @@ Breaking any of these is a vulnerability; please report it.
   not trust.
 - **`.ri/config.json` is part of the repository.** It can exclude paths and switch rules off. `rintel check` lists
   the rules that were switched off, and a change to this file deserves the same review as a change to CI.
+- **So is `.ri/baseline.json`.** It lists accepted findings, which `rintel check` then leaves out; the run says how
+  many. A pull request that adds entries to it is accepting findings, and should be read that way.
 - **The index is a cache, not evidence.** `.ri/cache/` is git-ignored automatically. Do not commit it, and in CI
   do not reuse an index that arrived with a pull request: let the run build its own.
 - **Security rules are text patterns.** They find candidates, miss what needs data-flow analysis, and say nothing
   about authorization or business logic. A clean result is not a security review.
 - **`check --vulns` reports affected versions**, not whether the vulnerable code is reached, and does not cover
-  transitive Java dependencies or yarn and pnpm lock files.
+  transitive Java dependencies. A pnpm or yarn 2+ lock is not looked up when an npm registry is configured, because
+  such a lock does not say which packages are private; the run names the locks it left out.
 
 ## Dependencies
 
