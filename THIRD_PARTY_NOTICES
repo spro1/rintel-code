@@ -1063,7 +1063,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ================================================================================
-modernc.org/sqlite v1.63.0: LICENSE
+modernc.org/sqlite v1.64.0: LICENSE
 ================================================================================
 
 Copyright (c) 2017 The Sqlite Authors. All rights reserved.
@@ -1094,7 +1094,7 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-modernc.org/sqlite v1.63.0: LICENSE-3RD-PARTY.md
+modernc.org/sqlite v1.64.0: LICENSE-3RD-PARTY.md
 ================================================================================
 
 # Third-Party Licenses
@@ -2713,7 +2713,7 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ---
 
 ================================================================================
-modernc.org/sqlite v1.63.0: LICENSE-SQLITE
+modernc.org/sqlite v1.64.0: LICENSE-SQLITE
 ================================================================================
 
 SQLite Is Public Domain
@@ -2743,7 +2743,7 @@ public domain dedications on file. So the SQLite code base is clean and is
 uncontaminated with licensed code from other projects.
 
 ================================================================================
-modernc.org/sqlite v1.63.0: LICENSE-SQLITE_VEC
+modernc.org/sqlite v1.64.0: LICENSE-SQLITE_VEC
 ================================================================================
 
 MIT License
