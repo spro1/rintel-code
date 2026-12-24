@@ -14,7 +14,7 @@ func TestPHP(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/phpdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const user, order, http = "php:src/User/", "php:src/Order/", "php:src/Http/"
 
 	kind := func(id string) string {

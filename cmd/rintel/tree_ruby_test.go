@@ -15,7 +15,7 @@ func TestRuby(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/rbdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const models, svc, tax = "rb:app/models/", "rb:app/services/order_service.", "rb:lib/billing/tax.Billing.Tax"
 
 	kind := func(id string) string {

@@ -110,7 +110,7 @@ func TestGoSyntaxFallback(t *testing.T) {
 	if syms < 20 || deps == 0 { // the core's class-hierarchy inference from the structural implements
 		t.Errorf("syntax scan: %d symbols, show -> Memory#Find heuristic %d", syms, deps)
 	}
-	q := &Q{sdir, db}
+	q := &Q{root: sdir, db: db}
 	m, err := q.Metrics()
 	if err != nil {
 		t.Fatal(err)

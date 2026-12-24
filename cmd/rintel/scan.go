@@ -341,12 +341,14 @@ func fqnOf(id string) string {
 type ScanResult struct {
 	MissingPackages []string `json:"missing_packages,omitempty" jsonschema:"Java packages the sources import but no jar on this machine provides; the main cause of unresolved references"`
 	Warnings        []string `json:"warnings,omitempty" jsonschema:"languages that were found but could not be analyzed on this machine, and why"`
-	ScanID          int64    `json:"scan_id"`
-	Classpath       int      `json:"classpath_jars" jsonschema:"jars used for type resolution"`
-	Files           int      `json:"files"`
-	Parsed          int      `json:"parsed"`
-	Full            bool     `json:"full"`
-	DurationMs      int64    `json:"duration_ms"`
+	// SyntaxOnly is kept from scan to scan: an incremental scan does not read such a module again, and it stays what it is
+	SyntaxOnly map[string]string `json:"syntax_only,omitempty" jsonschema:"modules whose adapter failed and were read from syntax only, as 'family module', each with the warning"`
+	ScanID     int64             `json:"scan_id"`
+	Classpath  int               `json:"classpath_jars" jsonschema:"jars used for type resolution"`
+	Files      int               `json:"files"`
+	Parsed     int               `json:"parsed"`
+	Full       bool              `json:"full"`
+	DurationMs int64             `json:"duration_ms"`
 }
 
 var scanMu sync.Mutex // MCP clients may call tools concurrently; two scans must not interleave
@@ -389,6 +391,7 @@ type scanRun struct {
 	sel      *selection
 	warnings []string
 	warned   bool
+	degraded map[string]string // "family module" -> warning, for the modules read from syntax after their adapter failed
 }
 
 // selection is which files go to the adapter, and why.
@@ -459,19 +462,13 @@ func (s *scanRun) parse(unreadable []string) ([]irLine, error) {
 // loadKnown reads what the last snapshot recorded about each file, so unchanged files need not be hashed again.
 func loadKnown(db *sql.DB) (map[string]srcFile, error) {
 	known := map[string]srcFile{}
-	if last := latestScan(db); last != 0 {
-		rows, err := db.Query("SELECT path, content_hash, mtime, size FROM files WHERE scan_id=?", last)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var f srcFile
-			rows.Scan(&f.Path, &f.Hash, &f.Mtime, &f.Size)
-			known[f.Path] = f
-		}
-		rows.Close()
+	last := latestScan(db)
+	if last == 0 {
+		return known, nil
 	}
-	return known, nil
+	var f srcFile
+	err := queryAll(db, "SELECT path, content_hash, mtime, size FROM files WHERE scan_id=?", []any{last}, []any{&f.Path, &f.Hash, &f.Mtime, &f.Size}, func() { known[f.Path] = f })
+	return known, err
 }
 
 // chooseBase picks the snapshot to edit in place; a full scan, or a changed adapter version, starts from scratch.
@@ -542,17 +539,9 @@ func (s *selection) addHolders(modules map[string]bool) error {
 
 func (s *selection) baseFiles() (map[string]srcFile, error) {
 	prev := map[string]srcFile{}
-	rows, err := s.db.Query("SELECT path, content_hash, language, module FROM files WHERE scan_id=?", s.base)
-	if err != nil {
-		return nil, err
-	}
-	for rows.Next() {
-		var f srcFile
-		rows.Scan(&f.Path, &f.Hash, &f.Lang, &f.Module)
-		prev[f.Path] = f
-	}
-	rows.Close()
-	return prev, nil
+	var f srcFile
+	err := queryAll(s.db, "SELECT path, content_hash, language, module FROM files WHERE scan_id=?", []any{s.base}, []any{&f.Path, &f.Hash, &f.Lang, &f.Module}, func() { prev[f.Path] = f })
+	return prev, err
 }
 
 // diffPresent records the files that are new or whose content changed.
@@ -596,19 +585,12 @@ func (s *selection) diffRemoved(prev map[string]srcFile, d *fileDiff) {
 
 // collect adds to into every analyzed, present file the query returns.
 func (s *selection) collect(into map[string]bool, q string, args ...any) error {
-	rows, err := s.db.Query(q, args...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var p string
-		rows.Scan(&p)
+	var p string
+	return queryAll(s.db, q, args, []any{&p}, func() {
 		if f, ok := s.cur[p]; ok && analyzed(f.Lang) {
 			into[p] = true
 		}
-	}
-	return rows.Err()
+	})
 }
 
 // addReferrers re-reads the files that referenced a symbol declared in a touched file.
@@ -747,6 +729,7 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 		ir       []irLine
 		warnings []string
 		err      error
+		degraded bool
 	}
 	outs := make([][]modOut, len(fams)) // in family and module order, so the result does not depend on timing
 	var wg sync.WaitGroup
@@ -761,10 +744,15 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 			js := *s // its own warnings
 			js.warnings = nil
 			o := &outs[i][j]
+			var err error
 			if s.tools[fam] {
-				o.ir, o.err = js.runAdapterFor(a, fam, mods[j], g)
+				o.ir, err = js.runAdapterFor(a, fam, mods[j], g)
 			} else { // no toolchain: the tree-sitter adapter reads the language from its syntax
-				o.ir, o.err = treeAdapter(s.root, g.all, g.emit)
+				o.ir, err = treeAdapter(s.root, g.all, g.emit)
+			}
+			if err != nil {
+				o.ir, o.err = js.adapterFailed(fam, mods[j], g, err)
+				o.degraded = o.err == nil
 			}
 			o.warnings = js.warnings
 		}
@@ -784,12 +772,19 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 	}
 	wg.Wait()
 	var ir []irLine
-	for _, fam := range outs {
-		for _, o := range fam {
+	for i, fam := range outs {
+		for j, o := range fam {
 			if o.err != nil {
 				return nil, o.err
 			}
 			ir = append(ir, o.ir...)
+			if o.degraded { // its warning is the last one; kept apart so that a second pass does not say it twice
+				if s.degraded == nil {
+					s.degraded = map[string]string{}
+				}
+				s.degraded[fams[i]+" "+sortedKeys(a.groups[fams[i]])[j]] = o.warnings[len(o.warnings)-1]
+				o.warnings = o.warnings[:len(o.warnings)-1]
+			}
 			s.warnings = append(s.warnings, o.warnings...)
 		}
 	}
@@ -797,6 +792,19 @@ func (s *scanRun) analyze(emit map[string]bool) ([]irLine, error) {
 		ir[i].clean()
 	}
 	return ir, nil
+}
+
+// adapterFailed keeps the failure of one module's adapter from ending the scan of everything else where the module
+// can still be read from syntax; the failure is then a warning (shown by `rintel stats`). Where nothing can read the
+// module the scan fails: a module missing from the index would pass every rule of `rintel check` unnoticed.
+func (s *scanRun) adapterFailed(fam, mod string, g *fileGroup, err error) ([]irLine, error) {
+	if s.tools[fam] && s.syntaxFallback(fam) {
+		if ir, terr := treeAdapter(s.root, g.all, g.emit); terr == nil {
+			s.warnings = append(s.warnings, fmt.Sprintf("%s files under %q were read from syntax only: %s; fix the cause and run `rintel scan --full`", fam, mod, failure(err)))
+			return ir, nil
+		}
+	}
+	return nil, err
 }
 
 // syntaxFallback tells whether a language whose toolchain is missing can still be read from its syntax.
@@ -1053,17 +1061,12 @@ func (s *scanRun) txIR(w *txw, ir []irLine) {
 // external declares anything referenced but not declared in the repository as an external symbol.
 func (w *txw) external() error {
 	id := w.id
-	rows, err := w.tx.Query(`SELECT DISTINCT dst FROM dependencies d WHERE scan_id=? AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.scan_id=d.scan_id AND s.id=d.dst)`, id)
-	if err != nil {
+	var ext []string
+	var dst string
+	if err := queryAll(w.tx, `SELECT DISTINCT dst FROM dependencies d WHERE scan_id=? AND NOT EXISTS (SELECT 1 FROM symbols s WHERE s.scan_id=d.scan_id AND s.id=d.dst)`,
+		[]any{id}, []any{&dst}, func() { ext = append(ext, dst) }); err != nil {
 		return err
 	}
-	var ext []string
-	for rows.Next() {
-		var s string
-		rows.Scan(&s)
-		ext = append(ext, s)
-	}
-	rows.Close()
 	for _, s := range ext {
 		typ, fqn := "class", fqnOf(s)
 		if strings.Contains(s, "#") {
@@ -1089,10 +1092,25 @@ func (s *scanRun) txFinish(w *txw, missing []string) *ScanResult {
 		w.tx.QueryRow("SELECT COALESCE(stats_json,'{}') FROM scans WHERE id=?", s.base).Scan(&prev)
 		json.Unmarshal([]byte(prev), &p)
 		missing = append(missing, p.MissingPackages...)
+		there := map[string]bool{}
+		for _, f := range s.files {
+			there[family(f.Lang)+" "+f.Module] = true
+		}
+		for k, v := range p.SyntaxOnly { // not read again by this scan, so still as the failed adapter left it
+			if _, again := s.degraded[k]; !again && there[k] {
+				if s.degraded == nil {
+					s.degraded = map[string]string{}
+				}
+				s.degraded[k] = v
+			}
+		}
+	}
+	for _, k := range sortedKeys(s.degraded) {
+		s.warnings = append(s.warnings, s.degraded[k])
 	}
 	sort.Strings(missing)
 	missing = slices.Compact(missing)
-	r := &ScanResult{MissingPackages: missing, Warnings: s.warnings, Classpath: len(s.cp), ScanID: id, Files: len(s.files), Parsed: len(s.sel.emit), Full: s.base == 0, DurationMs: time.Since(s.start).Milliseconds()}
+	r := &ScanResult{MissingPackages: missing, Warnings: s.warnings, SyntaxOnly: s.degraded, Classpath: len(s.cp), ScanID: id, Files: len(s.files), Parsed: len(s.sel.emit), Full: s.base == 0, DurationMs: time.Since(s.start).Milliseconds()}
 	stats, _ := json.Marshal(r)
 	w.exec("UPDATE scans SET finished_at=?, stats_json=? WHERE id=?", time.Now().UTC().Format(time.RFC3339), string(stats), id)
 	// Only the current snapshot is kept: nothing reads older ones, and each costs as much disk as the index itself.
@@ -1134,22 +1152,12 @@ func declarationsChanged(db *sql.DB, base int64, files []string, ir []irLine) (b
 		}
 	}
 	for _, f := range files {
-		rows, err := db.Query("SELECT id FROM symbols WHERE scan_id=? AND file=?", base, f)
-		if err != nil {
+		n, gone := 0, false
+		var id string
+		if err := queryAll(db, "SELECT id FROM symbols WHERE scan_id=? AND file=?", []any{base, f}, []any{&id}, func() { n, gone = n+1, gone || !now[f][id] }); err != nil {
 			return false, err
 		}
-		n := 0
-		for rows.Next() {
-			var id string
-			rows.Scan(&id)
-			n++
-			if !now[f][id] {
-				rows.Close()
-				return true, nil
-			}
-		}
-		rows.Close()
-		if n != len(now[f]) {
+		if gone || n != len(now[f]) {
 			return true, nil
 		}
 	}
@@ -1174,5 +1182,6 @@ func scanVersion(root string) (version string, cp []string, tools map[string]boo
 // gitSafe starts a git command line for a repository that may not be trusted: its own config can name programs for
 // git to run (a file-system monitor, hooks), and reading a repository must never run them.
 func gitSafe(root string) []string {
-	return []string{"-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"}
+	// core.quotePath=false: file names with non-ASCII characters are printed as they are, not as "\355\225\234" escapes
+	return []string{"-C", root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.quotePath=false"}
 }

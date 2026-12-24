@@ -65,12 +65,7 @@ func (q *Q) loadGraphNodes(g *graph) error {
 		var a symAttrs
 		json.Unmarshal([]byte(attrs), &a)
 		n.kind, n.synthetic, n.role, n.abstract, n.public = a.Kind, a.Synthetic, roleOf(a.Annotations), contains(a.Modifiers, "abstract"), contains(a.Modifiers, "public")
-		n.cc = a.M.CC
-		for _, an := range a.Annotations {
-			if s := simpleName(an.Name); s != "Override" && s != "SuppressWarnings" && s != "Deprecated" && s != "SafeVarargs" && s != "Generated" {
-				n.annotated = true
-			}
-		}
+		n.cc, n.annotated = a.M.CC, calledAnnotated(a.Annotations)
 		n.test, n.gen = testPath.MatchString(n.file), generatedPath.MatchString(n.file)
 		g.nodes[n.id] = n
 		g.order = append(g.order, n)
@@ -93,21 +88,14 @@ func (g *graph) linkTops() {
 }
 
 func (q *Q) loadGraphEdges(g *graph) error {
-	rows, err := q.db.Query(`SELECT src, dst, relation, evidence_level FROM dependencies WHERE scan_id=? ORDER BY src, dst, relation`, g.scan)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var s, d, rel, ev string
-		rows.Scan(&s, &d, &rel, &ev)
+	var s, d, rel, ev string
+	return queryAll(q.db, `SELECT src, dst, relation, evidence_level FROM dependencies WHERE scan_id=? ORDER BY src, dst, relation`, []any{g.scan}, []any{&s, &d, &rel, &ev}, func() {
 		if a, b := g.nodes[s], g.nodes[d]; a != nil && b != nil {
 			e := &gedge{a, b, rel, ev}
 			g.edges = append(g.edges, e)
 			a.out, b.in = append(a.out, e), append(b.in, e)
 		}
-	}
-	return nil
+	})
 }
 
 // inferRepositories marks Spring Data style repositories, which carry no stereotype.
@@ -404,6 +392,7 @@ type RuleSummary struct {
 
 type CheckResult struct {
 	Scan          ScanInfo      `json:"scan"`
+	ScanWarnings  []string      `json:"scan_warnings,omitempty" jsonschema:"what the scan could not analyze, or read from syntax only: the rules saw less of that code"`
 	Rules         []RuleSummary `json:"rules" jsonschema:"every enabled rule with how many findings it produced"`
 	Findings      []Finding     `json:"findings" jsonschema:"production code only; grouped by rule, worst first"`
 	Dependencies  *DepCheck     `json:"dependency_check,omitempty" jsonschema:"present when known vulnerabilities in dependencies were looked up"`
@@ -500,12 +489,20 @@ func (q *Q) checksWith(m *Metrics) (*CheckResult, error) {
 		return nil, err
 	}
 	cfg := loadConfig(q.root)
+	if cfg.err != nil { // a scan reports it too, but an index that is up to date is not scanned again
+		return nil, cfg.err
+	}
 	th := cfg.Thresholds
 	g, err := q.loadGraph(si.ID)
 	if err != nil {
 		return nil, err
 	}
 	r := &CheckResult{Scan: si, Rules: []RuleSummary{}, Findings: []Finding{}, Disabled: cfg.Disable}
+	var stats string
+	var sr ScanResult
+	q.db.QueryRow(`SELECT COALESCE(stats_json,'{}') FROM scans WHERE id=?`, si.ID).Scan(&stats)
+	json.Unmarshal([]byte(stats), &sr)
+	r.ScanWarnings = sr.Warnings
 	by := findings{}
 	by.methodMetrics(m.Methods, th)
 	by.classMetrics(m.Classes, th)

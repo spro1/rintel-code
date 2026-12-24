@@ -14,7 +14,7 @@ func TestC(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/cdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const geom, app = "c:src/geom/", "c:src/app/"
 
 	kind := func(id string) string {

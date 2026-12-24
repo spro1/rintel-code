@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -118,7 +119,7 @@ func TestScan(t *testing.T) {
 	autoClasspath = false
 	dir := copyDemo(t, "testdata/demo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 
 	api, err := q.APISpec("/api", 0, "")
 	if err != nil || len(api.Endpoints) != 2 || api.Endpoints[0].Method != "POST" || api.Endpoints[0].Path != "/api/users" ||
@@ -264,7 +265,7 @@ func TestIncrementalEqualsFull(t *testing.T) {
 	}
 	for _, s := range steps {
 		s.apply()
-		q := &Q{dir, db}
+		q := &Q{root: dir, db: db}
 		if si, _ := q.scanInfo(); !si.Stale {
 			t.Errorf("%s: edit not reported as stale", s.name)
 		}
@@ -315,7 +316,7 @@ func TestReport(t *testing.T) {
 	src := filepath.Join(dir, "src/main/java/com/acme/user/UserService.java")
 	b, _ := os.ReadFile(src)
 	os.WriteFile(src, []byte(strings.Replace(string(b), "userRepository.save(user);", `userRepository.save("</script><b>hunter2");`, 1)), 0o644)
-	q := &Q{dir, mustScan(t, dir, false)}
+	q := &Q{root: dir, db: mustScan(t, dir, false)}
 	html, err := q.Report("ko", false)
 	if err != nil {
 		t.Fatal(err)
@@ -346,7 +347,7 @@ func TestMetrics(t *testing.T) {
 	autoClasspath = false
 	dir := copyDemo(t, "testdata/demo")
 	db := mustScan(t, dir, false)
-	m, err := (&Q{dir, db}).Metrics()
+	m, err := (&Q{root: dir, db: db}).Metrics()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +411,7 @@ func TestGo(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/godemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	if f := flowOf(t, db, "store.Memory#Find"); f != `[{"b":[{"k":"return","l":30,"t":"return u, nil"}],"k":"if","l":29,"t":"u, ok := m.users[id]; ok"},{"k":"return","l":32,"t":"return nil, ErrNotFound"}]` {
 		t.Errorf("Find flow: %s", f)
 	}
@@ -582,7 +583,7 @@ func TestTypeScript(t *testing.T) {
 	// CommonJS: a relative require loads a repository file, a package require stays a library call
 	os.WriteFile(filepath.Join(dir, "src/cjs.js"), []byte("const store = require(\"./store\");\nconst fs = require(\"fs\");\nmodule.exports = { store, fs };\n"), 0o644)
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	var req int
 	db.QueryRow(`SELECT COUNT(*) FROM dependencies WHERE src='ts:src/cjs.store' AND dst='ts:src/store.ts' AND relation='uses'`).Scan(&req)
 	if req != 1 {
@@ -669,7 +670,7 @@ func TestPython(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/pydemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	if f := flowOf(t, db, "Repo#save"); f != `[{"b":[{"k":"throw","l":15,"t":"raise ValueError(\"invalid user\")"}],"k":"if","l":14,"t":"not user.name or user.id \u003c 0"},{"k":"s","l":16,"t":"_USERS[user.id] = user"}]` {
 		t.Errorf("save flow: %s", f)
 	}
@@ -758,7 +759,7 @@ func TestMissingToolchain(t *testing.T) {
 	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "Python") {
 		t.Errorf("warnings: %v", r.Warnings)
 	}
-	o, err := (&Q{dir, db}).Overview()
+	o, err := (&Q{root: dir, db: db}).Overview()
 	if err != nil || o.Languages["go"] == 0 || o.ExcludedFiles["python"] != 1 || len(o.Warnings) != 1 {
 		t.Errorf("overview: %+v %v", o, err)
 	}
@@ -785,7 +786,7 @@ func TestDepsAndChecks(t *testing.T) {
 	}
 	autoClasspath = false
 	dir := copyDemo(t, "testdata/demo")
-	q := &Q{dir, mustScan(t, dir, false)}
+	q := &Q{root: dir, db: mustScan(t, dir, false)}
 	d, err := q.Deps(false, true)
 	if err != nil {
 		t.Fatal(err)
@@ -866,6 +867,9 @@ func TestDepsAndChecks(t *testing.T) {
 	if _, err := scan(dir, q.db, false); err == nil || !strings.Contains(err.Error(), "config.json") {
 		t.Errorf("a misspelled config key must fail the scan, got %v", err)
 	}
+	if _, err := q.Checks(); err == nil || !strings.Contains(err.Error(), "config.json") { // also without a scan: the index may be up to date
+		t.Errorf("a misspelled config key must fail the checks, got %v", err)
+	}
 }
 
 func TestImpact(t *testing.T) {
@@ -875,7 +879,7 @@ func TestImpact(t *testing.T) {
 	dir := copyDemo(t, "testdata/godemo")
 	gitRepo(t, dir)
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	if r, err := q.Impact("HEAD", 3); err != nil || len(r.Changed) != 0 || len(r.ChangedFiles) != 0 {
 		t.Fatalf("clean tree: %+v %v", r, err)
 	}
@@ -944,6 +948,9 @@ func TestGlob(t *testing.T) {
 		{"**/*.pb.go", "api/v1/x.pb.go", true}, {"**/*.pb.go", "x.pb.go", true}, {"**/*.pb.go", "x.go", false},
 		{"legacy/**", "legacy/a/b.java", true}, {"legacy", "legacy/a.java", true}, {"legacy", "legacy2/a.java", false},
 		{"src/*/gen", "src/a/gen/x.ts", true}, {"src/*/gen", "src/a/b/gen/x.ts", false},
+		{"**/gen.go", "a/gen.go", true}, {"**/gen.go", "gen.go", true}, {"**/gen.go", "a/mygen.go", false},
+		{"한글/**", "한글/k.go", true}, {"한?/*.go", "한글/k.go", true},
+		{"gen/**/", "gen/a/b.go", true}, {"gen/**/", "gen2/a.go", false}, {"a/**/b", "a/xb", false},
 	} {
 		if got := globRegexp(c.glob).MatchString(c.path); got != c.want {
 			t.Errorf("%q vs %q = %v, want %v", c.glob, c.path, got, c.want)
@@ -1098,7 +1105,7 @@ export function register(app: Hono) {
 }
 `), 0o644)
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	api, err := q.APISpec("", 0, "")
 	if err != nil || len(api.Endpoints) != 2 {
 		t.Fatalf("endpoints: %+v %v", api, err)
@@ -1368,7 +1375,7 @@ func TestMCPTools(t *testing.T) {
 	defer func() { firstScan, korean = oldScan, oldKorean }()
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
-	ss, err := newMCPServer(&Q{dir, mustScan(t, dir, false)}).Connect(ctx, st, nil)
+	ss, err := newMCPServer(&Q{root: dir, db: mustScan(t, dir, false)}).Connect(ctx, st, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1519,7 +1526,7 @@ func TestGoRouteGroups(t *testing.T) {
 		t.Skip("go not found")
 	}
 	dir := copyDemo(t, "testdata/goroutes")
-	q := &Q{dir, mustScan(t, dir, false)}
+	q := &Q{root: dir, db: mustScan(t, dir, false)}
 	api, err := q.APISpec("", 0, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1532,5 +1539,178 @@ func TestGoRouteGroups(t *testing.T) {
 	want := "GET /api/admin goroutes.admin, GET /api/users goroutes.list, GET /api/users/{id} goroutes.show, GET /health goroutes.health, GET /v2/users goroutes.list, POST /api/users goroutes.create"
 	if strings.Join(got, ", ") != want {
 		t.Errorf("endpoints:\n%s\nwant:\n%s", strings.Join(got, ", "), want)
+	}
+}
+
+func writeFiles(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
+	for name, text := range files {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A file name git would quote, and the user's own diff prefix setting, must not hide a change from impact.
+func TestImpactReadsGitOutput(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"go.mod": "module ex\n\ngo 1.22\n", "한글/k.go": "package k\n\nfunc Hangul() int { return 1 }\n"})
+	gitRepo(t, dir)("config", "diff.mnemonicPrefix", "true")
+	db := mustScan(t, dir, false)
+	writeFiles(t, dir, map[string]string{"한글/k.go": "package k\n\nfunc Hangul() int { return 2 }\n"})
+	if _, err := scan(dir, db, false); err != nil {
+		t.Fatal(err)
+	}
+	r, err := (&Q{root: dir, db: db}).Impact("HEAD", 1)
+	if err != nil || len(r.Changed) != 1 || len(r.ChangedFiles) != 1 || r.ChangedFiles[0] != "한글/k.go" {
+		t.Fatalf("changed %+v, files %v, not analyzed %v, err %v", r.Changed, r.ChangedFiles, r.NotAnalyzed, err)
+	}
+}
+
+// One module its adapter cannot read is a warning; the scan of the rest goes on.
+func TestAdapterFailureIsAWarning(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	if _, err := exec.LookPath("node"); err != nil {
+		t.Skip("node not found: nothing reads the module from syntax")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"go.mod": "go 1.22\n", "a.go": "package a\n\nfunc A() {}\n"}) // no module line
+	db, err := openDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	r, err := scan(dir, db, false)
+	if err != nil || !strings.Contains(strings.Join(r.Warnings, "\n"), "no module line") {
+		t.Fatalf("warnings %v, err %v", r.Warnings, err)
+	}
+	// with nothing left to read the module, the scan fails: a module absent from the index would pass every check
+	s := &scanRun{tools: map[string]bool{"go": true}}
+	if ir, err := s.adapterFailed("go", ".", &fileGroup{}, errors.New("boom")); err == nil || ir != nil || len(s.warnings) != 0 {
+		t.Errorf("no syntax reader: ir %v, warnings %v, err %v", ir, s.warnings, err)
+	}
+}
+
+func TestPageAndCut(t *testing.T) {
+	if limit, _ := page(500, ""); limit != 200 {
+		t.Errorf("a limit over the maximum gives %d, want 200", limit)
+	}
+	if got := cut("한글", 4); got != "한" {
+		t.Errorf("cut split a character: %q", got)
+	}
+}
+
+func TestParseDiff(t *testing.T) {
+	ranges, deleted := parseDiff(strings.Join([]string{
+		"diff --git a/sp ace/a b.go b/sp ace/a b.go", "index 1..2 100644", "--- a/sp ace/a b.go\t", "+++ b/sp ace/a b.go\t", "@@ -3 +3 @@", "-old", "+new",
+		`diff --git "a/ta\tb \"q\".go" "b/ta\tb \"q\".go"`, "index 1..2 100644", `--- "a/ta\tb \"q\".go"`, `+++ "b/ta\tb \"q\".go"`, "@@ -1 +1 @@", "-x", "+y",
+		"diff --git a/q.sql b/q.sql", "index 1..2 100644", "--- a/q.sql", "+++ b/q.sql", "@@ -1,2 +1,2 @@", "--- a/removed comment", "-- two", "+++ b/added", "++ four",
+		"@@ -9 +9 @@", "--- a/again", "+++ b/again",
+		"diff --git a/gone.go b/gone.go", "deleted file mode 100644", "index 1..0", "--- a/gone.go", "+++ /dev/null", "@@ -1 +0,0 @@", "-package gone", "",
+	}, "\n"))
+	if got := strings.Join(sortedKeys(ranges), "|"); got != "q.sql|sp ace/a b.go|ta\tb \"q\".go" || len(ranges["q.sql"]) != 2 || len(deleted) != 1 || deleted[0] != "gone.go" {
+		t.Errorf("files %q, q.sql hunks %v, deleted %v", got, ranges["q.sql"], deleted)
+	}
+}
+
+// Names git prints specially (a space, a tab, a quote) are still the names of the files that changed.
+func TestImpactOddNames(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("these characters cannot be in a file name")
+	}
+	dir := t.TempDir()
+	src := func(n int) string { return fmt.Sprintf("package k\n\nfunc F%d() int { return %d }\n", n/10, n) }
+	writeFiles(t, dir, map[string]string{"go.mod": "module ex\n\ngo 1.22\n", "sp ace/a b.go": src(10), "ta\tb.go": src(20)})
+	gitRepo(t, dir)
+	writeFiles(t, dir, map[string]string{"sp ace/a b.go": src(11), "ta\tb.go": src(21), `q"x.go`: src(30)})
+	r, err := (&Q{root: dir, db: mustScan(t, dir, false)}).Impact("HEAD", 1)
+	if err != nil || strings.Join(r.ChangedFiles, "|") != "q\"x.go|sp ace/a b.go|ta\tb.go" || len(r.Changed) < 2 { // the index itself does not keep a tab in a file name
+		t.Fatalf("files %q, changed %+v, err %v", r.ChangedFiles, r.Changed, err)
+	}
+}
+
+// A module read from syntax after its adapter failed stays one in what later scans and the checks report.
+func TestSyntaxOnlyWarningStays(t *testing.T) {
+	for _, tool := range []string{"go", "node"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip(tool + " not found")
+		}
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"bad/go.mod": "go 1.22\n", "bad/a.go": "package a\n\nfunc A() {}\n",
+		"good/go.mod": "module good\n\ngo 1.22\n", "good/g.go": "package good\n\nfunc G() {}\n"})
+	db := mustScan(t, dir, false)
+	writeFiles(t, dir, map[string]string{"good/g.go": "package good\n\nfunc G() {}\n\nfunc H() { G() }\n"})
+	r, err := scan(dir, db, false)
+	if err != nil || r.Full || len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], `"bad" were read from syntax only`) {
+		t.Fatalf("after an edit elsewhere: %+v, err %v", r, err)
+	}
+	c, err := (&Q{root: dir, db: db}).Checks()
+	if err != nil || len(c.ScanWarnings) != 1 {
+		t.Fatalf("checks: %+v, err %v", c, err)
+	}
+	if r, err := scan(dir, db, true); err != nil || len(r.Warnings) != 1 { // said once, not once per pass or per scan
+		t.Errorf("full scan: %v, err %v", r.Warnings, err)
+	}
+}
+
+func TestScanInfoPerCommand(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not found")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"go.mod": "module ex\n\ngo 1.22\n", "a.go": "package a\n\nfunc F() {}\n"})
+	db := mustScan(t, dir, false)
+	q := &Q{root: dir, db: db, once: true}
+	writeFiles(t, dir, map[string]string{"b.go": "package a\n\nfunc G() {}\n"})
+	if si, _ := q.scanInfo(); !si.Stale {
+		t.Fatal("a new file is not stale")
+	}
+	writeFiles(t, dir, map[string]string{"c.go": "package a\n\nfunc H() {}\n"})
+	if si, _ := q.scanInfo(); si.StaleFiles != 1 {
+		t.Errorf("read again within one command: %+v", si)
+	}
+	doScan(q, false)
+	if si, _ := q.scanInfo(); si.Stale {
+		t.Errorf("after the scan the state before it is still reported: %+v", si)
+	}
+}
+
+// A walk the edge limit stopped says so even on its last page; one that reached its depth does not.
+func TestNeighborsEdgeLimit(t *testing.T) {
+	dir := t.TempDir()
+	db, err := openDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	tx, _ := db.Begin()
+	tx.Exec(`INSERT INTO scans (id, commit_sha, dirty, finished_at) VALUES (1, '', 0, '')`)
+	tx.Exec(`INSERT INTO symbols (scan_id, id, type, name, fqn, attrs) VALUES (1, 'py:m.hub', 'method', 'hub', 'm.hub', '{}')`)
+	for i := 0; i <= 5000; i++ {
+		tx.Exec(`INSERT INTO dependencies VALUES (1, ?, 'py:m.hub', '', 'calls', 'resolved', NULL, 'm.py', ?, 'adapter')`, fmt.Sprintf("py:m.c%d", i), i)
+	}
+	tx.Exec(`INSERT INTO dependencies VALUES (1, 'py:m.d', 'py:m.c0', '', 'calls', 'resolved', NULL, 'm.py', 1, 'adapter')`)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	q := &Q{root: dir, db: db}
+	for depth, want := range map[int]bool{1: false, 2: true} {
+		r, err := q.Neighbors("py:m.hub", "in", depth, "", 500, "5000")
+		if err != nil || len(r.Edges) != 1 || r.Truncated != want || r.NextCursor != "" {
+			t.Errorf("depth %d: %d edges, truncated %v, cursor %q, err %v", depth, len(r.Edges), r.Truncated, r.NextCursor, err)
+		}
 	}
 }

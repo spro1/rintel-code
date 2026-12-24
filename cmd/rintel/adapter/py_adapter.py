@@ -275,7 +275,7 @@ def find_module(dotted, exact=False):
     if not c:
         return None
     c = sorted(c, key=lambda x: x[0])
-    return c[0][1] if not exact or c[0][0] == 0 else c[0][1]
+    return c[0][1] if not exact or c[0][0] == 0 else None
 
 
 for m in MODS.values():

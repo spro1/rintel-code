@@ -89,12 +89,13 @@ func withFirstScan[Out any](call func() (Out, error)) (Out, error) {
 	return call()
 }
 
-func tool[In, Out any](s *mcp.Server, name, desc string, readOnly bool, fn func(In) (Out, error)) {
+// Each call gets a Q of its own, so what it learns about the index is read once for that call and never shared.
+func tool[In, Out any](s *mcp.Server, q *Q, name, desc string, readOnly bool, fn func(*Q, In) (Out, error)) {
 	closed := false
 	mcp.AddTool(s, &mcp.Tool{Name: name, Description: desc,
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, IdempotentHint: true, OpenWorldHint: &closed, DestructiveHint: &closed}},
 		func(_ context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-			out, err := withFirstScan(func() (Out, error) { return fn(in) })
+			out, err := withFirstScan(func() (Out, error) { return fn(&Q{root: q.root, db: q.db, once: true}, in) })
 			return nil, out, err
 		})
 }
@@ -122,35 +123,35 @@ func newMCPServer(q *Q) *mcp.Server {
 		return scan(q.root, q.db, false)
 	}
 	const evidence = " Every edge carries an evidence level: declared/resolved are facts from static analysis, heuristic is an inference (rule spring-di-multiple-candidates: several beans fit; class-hierarchy: any override may be the target). Responses give locations, not source text. For impact analysis use direction=in with relation empty: it returns callers and every symbol that mentions the type or field."
-	tool(s, "get_overview", "Start here. Modules, size, endpoints count, reference resolution rate and which languages are not analyzed for this repository.", true,
-		func(noIn) (*Overview, error) { return q.Overview() })
-	tool(s, "search_symbols", "Find classes, methods and fields by name.", true,
-		func(in searchIn) (*SearchResult, error) {
+	tool(s, q, "get_overview", "Start here. Modules, size, endpoints count, reference resolution rate and which languages are not analyzed for this repository.", true,
+		func(q *Q, _ noIn) (*Overview, error) { return q.Overview() })
+	tool(s, q, "search_symbols", "Find classes, methods and fields by name.", true,
+		func(q *Q, in searchIn) (*SearchResult, error) {
 			return q.Search(in.Query, in.Kind, in.Module, in.Limit, in.Cursor)
 		})
-	tool(s, "get_symbol", "Location of one symbol and how many edges enter and leave it.", true,
-		func(in symbolIn) (*SymbolResult, error) { return q.GetSymbol(cmp.Or(in.Symbol, in.ID)) })
-	tool(s, "get_neighbors", "Callers/dependents (direction=in) or callees/dependencies (direction=out) of a symbol across the whole repository, up to depth 3."+evidence, true,
-		func(in neighborsIn) (*NeighborsResult, error) {
+	tool(s, q, "get_symbol", "Location of one symbol and how many edges enter and leave it.", true,
+		func(q *Q, in symbolIn) (*SymbolResult, error) { return q.GetSymbol(cmp.Or(in.Symbol, in.ID)) })
+	tool(s, q, "get_neighbors", "Callers/dependents (direction=in) or callees/dependencies (direction=out) of a symbol across the whole repository, up to depth 3."+evidence, true,
+		func(q *Q, in neighborsIn) (*NeighborsResult, error) {
 			return q.Neighbors(cmp.Or(in.Symbol, in.ID), in.Direction, in.Depth, in.Relation, in.Limit, in.Cursor)
 		})
-	tool(s, "get_api_spec", "REST endpoints (Spring MVC) with their handler methods.", true,
-		func(in apiIn) (*APIResult, error) { return q.APISpec(in.PathPrefix, in.Limit, in.Cursor) })
-	tool(s, "get_metrics", "Code metrics: cyclomatic complexity, size, coupling (CBO, fan-in/out, Ca/Ce, instability) and cohesion (LCOM4). Use it to find the most complex methods, the largest or most coupled classes, or package-level structure.", true,
-		func(in metricsIn) (*Metrics, error) { return mcpMetrics(q, in) })
-	tool(s, "get_dependencies", "Package-level dependency graph with reference counts, and dependency cycles between packages and between classes. Use it for architecture questions.", true,
-		func(in depsIn) (*DepsResult, error) { return q.Deps(in.IncludeTests, in.Detail) })
-	tool(s, "get_checks", "Security and quality findings, each rule with a fix: hardcoded secrets, SQL built from strings, disabled TLS verification, unsafe deserialization, eval, weak crypto, command execution and HTML injection (matched on source text: confirm before changing); complex or long methods, large or tightly coupled classes, dependency cycles, layering problems, and candidates for unused or untested code. Warnings are rule violations; notes are candidates found with static relations only.", true,
-		func(in checksIn) (*CheckResult, error) { return mcpChecks(q, in) })
-	tool(s, "analyze_impact", "What a code change affects: the changed symbols (from git diff against base), the production symbols that depend on them, the endpoints involved, and the tests that reach the change. Call scan_repository first if the index is stale.", true,
-		func(in impactIn) (*ImpactResult, error) {
+	tool(s, q, "get_api_spec", "REST endpoints (Spring MVC) with their handler methods.", true,
+		func(q *Q, in apiIn) (*APIResult, error) { return q.APISpec(in.PathPrefix, in.Limit, in.Cursor) })
+	tool(s, q, "get_metrics", "Code metrics: cyclomatic complexity, size, coupling (CBO, fan-in/out, Ca/Ce, instability) and cohesion (LCOM4). Use it to find the most complex methods, the largest or most coupled classes, or package-level structure.", true,
+		func(q *Q, in metricsIn) (*Metrics, error) { return mcpMetrics(q, in) })
+	tool(s, q, "get_dependencies", "Package-level dependency graph with reference counts, and dependency cycles between packages and between classes. Use it for architecture questions.", true,
+		func(q *Q, in depsIn) (*DepsResult, error) { return q.Deps(in.IncludeTests, in.Detail) })
+	tool(s, q, "get_checks", "Security and quality findings, each rule with a fix: hardcoded secrets, SQL built from strings, disabled TLS verification, unsafe deserialization, eval, weak crypto, command execution and HTML injection (matched on source text: confirm before changing); complex or long methods, large or tightly coupled classes, dependency cycles, layering problems, and candidates for unused or untested code. Warnings are rule violations; notes are candidates found with static relations only.", true,
+		func(q *Q, in checksIn) (*CheckResult, error) { return mcpChecks(q, in) })
+	tool(s, q, "analyze_impact", "What a code change affects: the changed symbols (from git diff against base), the production symbols that depend on them, the endpoints involved, and the tests that reach the change. Call scan_repository first if the index is stale.", true,
+		func(q *Q, in impactIn) (*ImpactResult, error) {
 			if in.Depth <= 0 {
 				in.Depth = 3
 			}
 			return q.Impact(in.Base, in.Depth)
 		})
-	tool(s, "scan_repository", "Refresh the index after code changes (incremental). Only writes the local cache under .ri/cache. Call it when a response says scan.stale is true.", false,
-		func(in scanIn) (*ScanResult, error) { return scan(q.root, q.db, in.Full) })
+	tool(s, q, "scan_repository", "Refresh the index after code changes (incremental). Only writes the local cache under .ri/cache. Call it when a response says scan.stale is true.", false,
+		func(q *Q, in scanIn) (*ScanResult, error) { return scan(q.root, q.db, in.Full) })
 	return s
 }
 

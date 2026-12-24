@@ -55,14 +55,17 @@ func loadConfig(root string) *Config {
 func globRegexp(glob string) *regexp.Regexp {
 	var b strings.Builder
 	b.WriteString("^")
-	for i := 0; i < len(glob); i++ {
-		switch c := glob[i]; {
-		case c == '*' && i+1 < len(glob) && glob[i+1] == '*':
-			b.WriteString(".*")
+	// by character: a byte of a non-ASCII name is not one. A trailing slash only says "directory": "gen/**/" is "gen/**"
+	rs := []rune(strings.TrimSuffix(glob, "/"))
+	for i := 0; i < len(rs); i++ {
+		switch c := rs[i]; {
+		case c == '*' && i+1 < len(rs) && rs[i+1] == '*':
 			i++
-			if i+1 < len(glob) && glob[i+1] == '/' { // "**/" also matches no directory at all
-				b.WriteString("/?")
+			if i+1 < len(rs) && rs[i+1] == '/' { // "**/": any directories, or none at all
+				b.WriteString("(.*/)?")
 				i++
+			} else {
+				b.WriteString(".*")
 			}
 		case c == '*':
 			b.WriteString("[^/]*")

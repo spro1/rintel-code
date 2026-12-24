@@ -14,7 +14,7 @@ func TestScala(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/scalademo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const user, order = "scala:src/main/scala/com/acme/user/", "scala:src/main/scala/com/acme/order/"
 
 	kind := func(id string) string {

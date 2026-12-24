@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -165,20 +164,23 @@ func (b *reportBuilder) addSymbols(scan int64) error {
 		if json.Unmarshal([]byte(r.attrs), &fl) == nil && len(fl.Flow) > 2 && !r.ext {
 			d.Flows[len(d.Syms)] = maskFlow(fl.Flow)
 		}
-		d.Syms = append(d.Syms, []any{r.id, r.typ, parent, b.file(r.file), r.line, ext, a.Synthetic, a.Kind, roleOf(a.Annotations), calledAnnotated(a.Annotations)})
+		annotated := 0
+		if calledAnnotated(a.Annotations) {
+			annotated = 1
+		}
+		d.Syms = append(d.Syms, []any{r.id, r.typ, parent, b.file(r.file), r.line, ext, a.Synthetic, a.Kind, roleOf(a.Annotations), annotated})
 	}
 	return nil
 }
 
-// calledAnnotated is 1 when an annotation means "something else calls this": framework callbacks, mappings, beans.
-func calledAnnotated(as []annotation) int {
-	annotated := 0
+// calledAnnotated tells whether an annotation means "something else calls this": framework callbacks, mappings, beans.
+func calledAnnotated(as []annotation) bool {
 	for _, an := range as {
 		if n := simpleName(an.Name); n != "Override" && n != "SuppressWarnings" && n != "Deprecated" && n != "SafeVarargs" && n != "Generated" {
-			annotated = 1
+			return true
 		}
 	}
-	return annotated
+	return false
 }
 
 func (b *reportBuilder) addEdges(scan int64) error {
@@ -242,7 +244,7 @@ func (q *Q) allEndpoints() ([]Endpoint, error) {
 func (b *reportBuilder) addSources() {
 	b.d.Sources = map[int]string{}
 	for i, f := range b.d.Files {
-		if t, err := os.ReadFile(filepath.Join(b.root, f)); err == nil && len(t) <= maxFileSize {
+		if t, ok := readRegular(b.root, f, maxFileSize); ok {
 			b.d.Sources[i] = string(t)
 		}
 	}

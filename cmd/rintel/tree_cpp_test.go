@@ -14,7 +14,7 @@ func TestCpp(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/cppdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const geo, app = "cpp:src/geo/shape.", "cpp:src/app/"
 
 	count := func(query string, args ...any) int {

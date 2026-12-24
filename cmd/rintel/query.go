@@ -51,7 +51,7 @@ type Edge struct {
 }
 
 type Page struct {
-	Truncated  bool   `json:"truncated"`
+	Truncated  bool   `json:"truncated" jsonschema:"with next_cursor: more pages. Without it: the search stopped at its edge limit and deeper levels are missing; lower depth or name a relation"`
 	NextCursor string `json:"next_cursor,omitempty"`
 }
 
@@ -60,9 +60,16 @@ var errNoScan = errors.New("no scan yet: run `rintel scan` (or the scan_reposito
 type Q struct {
 	root string
 	db   *sql.DB
+	// once is set for a Q that serves one CLI command or one MCP call: the scan's state (a walk of the repository,
+	// the toolchains, git) is then read once and kept in si, not read again by every query the command makes.
+	once bool
+	si   *ScanInfo
 }
 
 func (q *Q) scanInfo() (ScanInfo, error) {
+	if q.si != nil {
+		return *q.si, nil
+	}
 	var s ScanInfo
 	var madeBy string
 	err := q.db.QueryRow(`SELECT id, commit_sha, dirty, finished_at, COALESCE(adapter_version,'') FROM scans ORDER BY id DESC LIMIT 1`).Scan(&s.ID, &s.Commit, &s.Dirty, &s.ScannedAt, &madeBy)
@@ -77,6 +84,9 @@ func (q *Q) scanInfo() (ScanInfo, error) {
 	}
 	current, _, _ := scanVersion(q.root)
 	s.Stale = s.StaleFiles > 0 || s.Commit != gitOut(q.root, "rev-parse", "HEAD") || madeBy != current // also after rintel itself was upgraded
+	if q.once {
+		q.si = &s
+	}
 	return s, nil
 }
 
@@ -84,17 +94,11 @@ func (q *Q) scanInfo() (ScanInfo, error) {
 func (q *Q) staleFiles(scan int64) (int, error) {
 	type stat struct{ mtime, size int64 }
 	known := map[string]stat{}
-	rows, err := q.db.Query(`SELECT path, mtime, size FROM files WHERE scan_id=?`, scan)
-	if err != nil {
+	var p string
+	var st stat
+	if err := queryAll(q.db, `SELECT path, mtime, size FROM files WHERE scan_id=?`, []any{scan}, []any{&p, &st.mtime, &st.size}, func() { known[p] = st }); err != nil {
 		return 0, err
 	}
-	for rows.Next() {
-		var p string
-		var st stat
-		rows.Scan(&p, &st.mtime, &st.size)
-		known[p] = st
-	}
-	rows.Close()
 	cfg := loadConfig(q.root)
 	stale := 0
 	walk(q.root, func(rel string, info fs.FileInfo) error {
@@ -113,11 +117,11 @@ func (q *Q) staleFiles(scan int64) (int, error) {
 }
 
 func page(limit int, cursor string) (int, int) {
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 50
 	}
 	off, _ := strconv.Atoi(cursor)
-	return limit, max(off, 0)
+	return min(limit, 200), max(off, 0)
 }
 
 func (p *Page) set(more bool, limit, off int) {
@@ -200,7 +204,7 @@ func (e *notFoundError) Error() string {
 // (UserService.createUser), and whatever the text output prints (UserService.createUser(String), new User(String)).
 func (q *Q) resolve(scan int64, ref string) ([]string, error) {
 	if len(ref) > 1000 { // no symbol is this long; a pattern built from it would only strain the database
-		return nil, &notFoundError{Ref: ref[:60] + "…"}
+		return nil, &notFoundError{Ref: cut(ref, 60) + "…"}
 	}
 	name, sig := refName(ref)
 	if name == "" {
@@ -403,13 +407,15 @@ func (q *Q) Neighbors(ref, direction string, depth int, relation string, limit i
 	}
 	limit, off := page(limit, cursor)
 	r := &NeighborsResult{Scan: si, Direction: direction, Roots: roots, ExpandedFrom: expanded, Edges: []Edge{}}
-	if err := q.walkNeighbors(r, depth, relation); err != nil {
+	capped, err := q.walkNeighbors(r, depth, relation)
+	if err != nil {
 		return nil, err
 	}
 	r.UnresolvedCount = q.unresolvedIn(si.ID, roots)
 	total := len(r.Edges)
 	r.Edges = r.Edges[min(off, total):min(off+limit, total)]
 	r.set(total > off+limit, limit, off)
+	r.Truncated = r.Truncated || capped
 	return r, nil
 }
 
@@ -436,8 +442,9 @@ func (q *Q) expandClassRoots(scan int64, roots []string) (out, expanded []string
 	return out, expanded
 }
 
-// walkNeighbors collects the edges breadth-first from r.Roots in r.Direction, up to depth hops.
-func (q *Q) walkNeighbors(r *NeighborsResult, depth int, relation string) error {
+// walkNeighbors collects the edges breadth-first from r.Roots in r.Direction, up to depth hops. It reports whether
+// the edge cap stopped it before depth was reached: the result then misses the levels further out.
+func (q *Q) walkNeighbors(r *NeighborsResult, depth int, relation string) (bool, error) {
 	near, far := "src", "dst"
 	if r.Direction == "in" {
 		near, far = far, near
@@ -445,7 +452,7 @@ func (q *Q) walkNeighbors(r *NeighborsResult, depth int, relation string) error 
 	stmt, err := q.db.Prepare(`SELECT src, dst, via, relation, evidence_level, COALESCE(rule,''), COALESCE(file,''), COALESCE(line,0)
 		FROM dependencies WHERE scan_id=? AND ` + near + `=? AND (?='' OR relation=?) ORDER BY file, line, ` + far + `, relation`)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer stmt.Close()
 	pathEv := map[string]string{}
@@ -453,12 +460,13 @@ func (q *Q) walkNeighbors(r *NeighborsResult, depth int, relation string) error 
 		pathEv[id] = "declared"
 	}
 	const maxEdges = 5000 // bounds work on hub symbols
-	for d, frontier := 1, r.Roots; d <= depth && len(frontier) > 0 && len(r.Edges) < maxEdges; d++ {
+	d, frontier := 1, r.Roots
+	for ; d <= depth && len(frontier) > 0 && len(r.Edges) < maxEdges; d++ {
 		var next []string
 		for _, node := range frontier {
 			rows, err := stmt.Query(r.Scan.ID, node, relation, relation)
 			if err != nil {
-				return err
+				return false, err
 			}
 			next = r.addEdges(rows, node, d, pathEv, next)
 			rows.Close()
@@ -466,7 +474,7 @@ func (q *Q) walkNeighbors(r *NeighborsResult, depth int, relation string) error 
 		sort.Strings(next)
 		frontier = next
 	}
-	return nil
+	return d <= depth && len(frontier) > 0, nil
 }
 
 // addEdges appends the edges in rows, found from node at depth d, and returns next extended by the nodes they newly reach.

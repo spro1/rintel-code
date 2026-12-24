@@ -98,6 +98,25 @@ func openIndexDB(path string, attempt int) (*sql.DB, error) {
 	return nil, nil
 }
 
+// queryAll runs query and calls each once per row, after reading the row into dest. Unlike a bare rows.Next loop it
+// does not take a row that could not be read, or a read that failed half way, for the end of the rows.
+func queryAll(db interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, query string, args, dest []any, each func()) error {
+	rows, err := db.Query(query, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return err
+		}
+		each()
+	}
+	return rows.Err()
+}
+
 // latestScan returns 0 when the repository has never been scanned.
 func latestScan(db *sql.DB) (id int64) {
 	db.QueryRow("SELECT COALESCE(MAX(id),0) FROM scans").Scan(&id)
