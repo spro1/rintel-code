@@ -14,7 +14,7 @@ func TestCSharp(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/csdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const users, orders = "cs:src/Users/", "cs:src/Orders/"
 	repo, ctl := users+"UserRepository.", orders+"OrderController."
 

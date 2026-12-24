@@ -59,6 +59,15 @@ def refs(rel):
 
 
 class ScanOutput(unittest.TestCase):
+    def test_relative_import_names_one_file(self):
+        # a relative import gives the whole path: a file elsewhere that only ends the same way is not it
+        py_adapter.BY_DOTTED["pkg.util"] = [(1, "third/pkg/util.py")]
+        try:
+            self.assertIsNone(py_adapter.find_module("pkg.util", exact=True))
+            self.assertEqual(py_adapter.find_module("pkg.util"), "third/pkg/util.py")
+        finally:
+            del py_adapter.BY_DOTTED["pkg.util"]
+
     def test_header_and_symbols(self):
         self.assertEqual(RECS[0]["kind"], "header")
         self.assertEqual(RECS[0]["adapter"], "python")

@@ -6,7 +6,6 @@ import (
 	"math"
 	"regexp"
 	"sort"
-	"strings"
 )
 
 // Code metrics, computed from the same facts as everything else. Definitions are the textbook ones
@@ -109,22 +108,6 @@ type mNode struct {
 		M         struct{ CC, Nest, Stmts int }
 	}
 	top *mNode // outermost class
-}
-
-func (n *mNode) pkg() string {
-	q := n.id[strings.Index(n.id, ":")+1:]
-	i := strings.LastIndex(q, ".")
-	if i < 0 {
-		return ""
-	}
-	q = q[:i]
-	if fileScoped(n.id) { // the ID names the file; the package is its directory
-		if j := strings.LastIndex(q, "/"); j >= 0 {
-			return q[:j]
-		}
-		return "."
-	}
-	return q
 }
 
 type mEdge struct {
@@ -318,7 +301,7 @@ func (q *Q) metricNodes(scanID int64) (map[string]*mNode, []*mNode, error) {
 			isAux = testPath.MatchString(n.file) || generatedPath.MatchString(n.file)
 			aux[n.file] = isAux
 		}
-		n.aux, n.pk = isAux, n.pkg()
+		n.aux, n.pk = isAux, pkgName(n.id)
 		nodes[n.id] = n
 		order = append(order, n)
 	}
@@ -470,7 +453,7 @@ func (r *metricsRun) collect(m *Metrics) {
 }
 
 func (r *metricsRun) classMetric(n *mNode, a *classAcc, test, gen bool) ClassMetric {
-	c := ClassMetric{ID: n.id, Kind: n.a.Kind, Package: n.pkg(), File: n.file, Line: n.l1, Test: test, Generated: gen, LOC: n.l2 - n.l1 + 1, Methods: a.methods, Fields: a.fields,
+	c := ClassMetric{ID: n.id, Kind: n.a.Kind, Package: n.pk, File: n.file, Line: n.l1, Test: test, Generated: gen, LOC: n.l2 - n.l1 + 1, Methods: a.methods, Fields: a.fields,
 		WMC: a.wmc, MaxCC: a.maxCC, CBO: len(a.coupled), RFC: a.methods + len(a.called), DIT: r.accs.dit(n, map[*mNode]bool{}), NOC: a.sub, FanIn: len(a.in), FanOut: len(a.out), ATFD: len(a.foreign), TCC: 1}
 	if a.methods > 0 {
 		c.AvgCC = round2(float64(a.wmc) / float64(a.methods))

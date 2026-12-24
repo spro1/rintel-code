@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Rows written by enrich are recomputed on every scan, so its source does not need to be part of the scan version.
@@ -76,10 +77,18 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
-	if len(s) > 200 {
-		s = s[:200]
+	return cut(s, 200)
+}
+
+// cut shortens s to at most n bytes without splitting a character.
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }
 
 const maxHierarchyTargets = 5
@@ -155,46 +164,35 @@ func enrich(tx *sql.Tx, scan int64) error {
 }
 
 func (e *enricher) loadSymbols() error {
-	rows, err := e.tx.Query(`SELECT id, type, COALESCE(parent,''), COALESCE(file,''), l1, attrs FROM symbols WHERE scan_id=? AND external=0 ORDER BY id`, e.scan)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		s := &sym{}
-		var attrs string
-		rows.Scan(&s.id, &s.typ, &s.parent, &s.file, &s.line, &attrs)
-		json.Unmarshal([]byte(attrs), &s.a)
-		e.syms[s.id] = s
-		e.children[s.parent] = append(e.children[s.parent], s)
-	}
-	rows.Close()
-	return nil
+	var row sym
+	var attrs string
+	return queryAll(e.tx, `SELECT id, type, COALESCE(parent,''), COALESCE(file,''), COALESCE(l1,0), COALESCE(attrs,'{}') FROM symbols WHERE scan_id=? AND external=0 ORDER BY id`,
+		[]any{e.scan}, []any{&row.id, &row.typ, &row.parent, &row.file, &row.line, &attrs}, func() {
+			s := &sym{id: row.id, typ: row.typ, parent: row.parent, file: row.file, line: row.line}
+			json.Unmarshal([]byte(attrs), &s.a)
+			e.syms[s.id] = s
+			e.children[s.parent] = append(e.children[s.parent], s)
+		})
 }
 
 func (e *enricher) loadDeps() error {
-	rows, err := e.tx.Query(`SELECT src, dst, via, relation, file, line, evidence_level FROM dependencies WHERE scan_id=? AND origin='adapter' ORDER BY src, line, dst`, e.scan)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var d enrichDep
-		rows.Scan(&d.src, &d.dst, &d.via, &d.rel, &d.file, &d.line, &d.ev)
-		switch d.rel {
-		case "routes": // an adapter saw a router registration: via carries "METHOD /path"
-			if method, path, ok := strings.Cut(d.via, " "); ok {
-				e.routes = append(e.routes, enrichRoute{method, path, d.dst, d.file, d.ev, d.line})
+	var d enrichDep
+	return queryAll(e.tx, `SELECT src, dst, via, relation, COALESCE(file,''), COALESCE(line,0), evidence_level FROM dependencies WHERE scan_id=? AND origin='adapter' ORDER BY src, line, dst`,
+		[]any{e.scan}, []any{&d.src, &d.dst, &d.via, &d.rel, &d.file, &d.line, &d.ev}, func() {
+			switch d.rel {
+			case "routes": // an adapter saw a router registration: via carries "METHOD /path"
+				if method, path, ok := strings.Cut(d.via, " "); ok {
+					e.routes = append(e.routes, enrichRoute{method, path, d.dst, d.file, d.ev, d.line})
+				}
+			case "calls":
+				e.calls = append(e.calls, d)
+				e.callsFrom[d.src] = append(e.callsFrom[d.src], d)
+			case "extends", "implements":
+				e.supers[d.src] = append(e.supers[d.src], d.dst)
+			case "overrides":
+				e.overriders[d.dst] = append(e.overriders[d.dst], d.src)
 			}
-		case "calls":
-			e.calls = append(e.calls, d)
-			e.callsFrom[d.src] = append(e.callsFrom[d.src], d)
-		case "extends", "implements":
-			e.supers[d.src] = append(e.supers[d.src], d.dst)
-		case "overrides":
-			e.overriders[d.dst] = append(e.overriders[d.dst], d.src)
-		}
-	}
-	rows.Close()
-	return nil
+		})
 }
 
 // assignable reports whether class c is t or extends/implements it, transitively.

@@ -14,7 +14,7 @@ func TestRust(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/rsdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const user, order = "rs:src/user/", "rs:src/order/"
 
 	kind := func(id string) string {

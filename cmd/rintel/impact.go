@@ -41,7 +41,8 @@ func changedLines(root, base string) (map[string][][2]int, []string, error) {
 	if base == "" || strings.HasPrefix(base, "-") {
 		return nil, nil, fmt.Errorf("not a git revision: %q", base)
 	}
-	out, err := exec.Command("git", append(gitSafe(root), "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", "--end-of-options", base, "--", ".")...).Output()
+	// the prefixes are spelled out: the user's diff.noprefix or diff.mnemonicPrefix would change what parseDiff strips
+	out, err := exec.Command("git", append(gitSafe(root), "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--end-of-options", base, "--", ".")...).Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
 			return nil, nil, fmt.Errorf("git diff %s: %s", base, strings.TrimSpace(string(ee.Stderr)))
@@ -58,12 +59,17 @@ func parseDiff(out string) (map[string][][2]int, []string) {
 	ranges := map[string][][2]int{}
 	var deleted []string
 	file, old := "", ""
+	// A removed line "-- x" prints as "--- x": only where a header can stand is a line read as one. "--- " follows
+	// git's own lines (diff, index, mode), never a hunk; "+++ " follows "--- ".
+	wasOld, inHunk := false, false
 	for _, line := range strings.Split(out, "\n") {
+		isOld := !inHunk && strings.HasPrefix(line, "--- ")
+		isNew := wasOld && strings.HasPrefix(line, "+++ ")
 		switch {
-		case strings.HasPrefix(line, "--- "):
-			old = strings.TrimPrefix(strings.TrimPrefix(line, "--- "), "a/")
-		case strings.HasPrefix(line, "+++ "):
-			file = strings.TrimPrefix(strings.TrimPrefix(line, "+++ "), "b/")
+		case isOld:
+			old = diffName(line[4:], "a/")
+		case isNew:
+			file = diffName(line[4:], "b/")
 			if file == "/dev/null" {
 				deleted = append(deleted, old)
 				file = ""
@@ -75,8 +81,21 @@ func parseDiff(out string) (map[string][][2]int, []string) {
 				ranges[file] = append(ranges[file], rg)
 			}
 		}
+		wasOld, inHunk = isOld, !isOld && !isNew && line != "" && strings.ContainsRune("@+-\\", rune(line[0]))
 	}
 	return ranges, deleted
+}
+
+// diffName is the path a "--- " or "+++ " line names. git ends a name that has a space with a tab, and writes one with
+// a tab, quote, backslash or newline as a C string.
+func diffName(s, prefix string) string {
+	s = strings.TrimSuffix(s, "\t")
+	if strings.HasPrefix(s, `"`) {
+		if u, err := strconv.Unquote(s); err == nil {
+			s = u
+		}
+	}
+	return strings.TrimPrefix(s, prefix)
 }
 
 // hunkRange is the new-side line range of a hunk header.
@@ -98,11 +117,11 @@ func hunkRange(line string) ([2]int, bool) {
 
 // addUntracked marks files git does not track yet as new code in full.
 func addUntracked(root string, ranges map[string][][2]int) {
-	untracked, err := exec.Command("git", append(gitSafe(root), "ls-files", "--others", "--exclude-standard", "--", ".")...).Output()
+	untracked, err := exec.Command("git", append(gitSafe(root), "ls-files", "-z", "--others", "--exclude-standard", "--", ".")...).Output()
 	if err != nil {
 		return
 	}
-	for _, f := range strings.Split(strings.TrimSpace(string(untracked)), "\n") {
+	for _, f := range strings.Split(string(untracked), "\x00") { // -z: names as they are, whatever characters they have
 		if f != "" && !strings.HasPrefix(f, ".ri/") {
 			ranges[f] = [][2]int{{1, 1 << 30}}
 		}

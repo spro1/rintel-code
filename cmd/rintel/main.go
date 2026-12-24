@@ -413,7 +413,7 @@ func openRepo() *Q {
 	if err != nil {
 		die(3, err)
 	}
-	return &Q{opt.root, db}
+	return &Q{root: opt.root, db: db, once: true}
 }
 
 func doScan(q *Q, full bool) *ScanResult {
@@ -422,6 +422,7 @@ func doScan(q *Q, full bool) *ScanResult {
 	if err != nil {
 		die(3, err)
 	}
+	q.si = nil // what was known about the index is about the one before this scan
 	return r
 }
 
@@ -469,7 +470,11 @@ func runReport(q *Q) {
 	if _, err := exec.LookPath("open"); err == nil {
 		opener = "open"
 	}
-	if err := exec.Command(opener, abs).Start(); err != nil {
+	cmd := exec.Command(opener, abs)
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", abs)
+	}
+	if err := cmd.Start(); err != nil {
 		die(3, err)
 	}
 }
@@ -549,6 +554,9 @@ func runCheck(q *Q) {
 		die(3, err)
 	}
 	narrowChecks(q, c)
+	for _, w := range c.ScanWarnings { // on stderr in every format: a gate that saw less of the code must say so
+		fmt.Fprintln(os.Stderr, tr("Warning: ", "경고: ")+printable(w))
+	}
 	switch opt.format {
 	case "json":
 		printJSON(c)
@@ -1013,7 +1021,9 @@ func staleNote(s ScanInfo) {
 }
 
 func truncated(p Page) {
-	if p.Truncated {
+	if p.Truncated && p.NextCursor == "" {
+		fmt.Println(tr("… the search stopped at its edge limit: deeper levels are missing; lower --depth or ask about a narrower symbol", "… 간선 수 한도에서 탐색을 멈췄습니다. 더 깊은 단계는 빠져 있습니다. --depth를 낮추거나 더 좁은 심볼로 조회하세요"))
+	} else if p.Truncated {
 		fmt.Println(tr("… more results not shown; narrow the query or use --format json", "… 결과가 더 있습니다. 검색어를 좁히거나 --format json을 쓰세요"))
 	}
 }

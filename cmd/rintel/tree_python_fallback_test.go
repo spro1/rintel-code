@@ -137,7 +137,7 @@ func TestPythonSyntaxFallback(t *testing.T) {
 	t.Setenv("PATH", bin)
 	dir2 := copyDemo(t, "testdata/pydemo")
 	db := mustScan(t, dir2, false)
-	q := &Q{dir2, db}
+	q := &Q{root: dir2, db: db}
 	o, err := q.Overview()
 	if err != nil || len(o.Warnings) != 1 || !strings.Contains(o.Warnings[0], "read from syntax") || o.ResolvedCalls == 0 {
 		t.Fatalf("overview: %+v %v", o, err)

@@ -16,7 +16,7 @@ func TestKotlin(t *testing.T) {
 	}
 	dir := copyDemo(t, "testdata/ktdemo")
 	db := mustScan(t, dir, false)
-	q := &Q{dir, db}
+	q := &Q{root: dir, db: db}
 	const user, order = "kt:src/main/kotlin/com/acme/user/", "kt:src/main/kotlin/com/acme/order/"
 
 	kind := func(id string) string {

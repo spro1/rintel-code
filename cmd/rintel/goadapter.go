@@ -971,10 +971,7 @@ func (e *goEmitter) unresolved(from string, x ast.Node, reason string) {
 	if src := e.l.src[start.Filename]; start.Offset < end.Offset && end.Offset <= len(src) {
 		text = strings.Join(strings.Fields(string(src[start.Offset:end.Offset])), " ")
 	}
-	if len(text) > 120 {
-		text = text[:120]
-	}
-	e.out = append(e.out, irLine{Kind: "unresolved", From: from, Text: text, Reason: reason, File: e.file, Range: e.rng(x.Pos(), x.Pos())})
+	e.out = append(e.out, irLine{Kind: "unresolved", From: from, Text: cut(text, 120), Reason: reason, File: e.file, Range: e.rng(x.Pos(), x.Pos())})
 }
 
 var routerPackages = map[string]bool{"net/http": true, "github.com/gin-gonic/gin": true, "github.com/labstack/echo/v4": true, "github.com/go-chi/chi/v5": true,
