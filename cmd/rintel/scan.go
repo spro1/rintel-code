@@ -41,6 +41,7 @@ func adapterDir() (string, error) {
 	if _, err := os.Stat(filepath.Join(dir, "Adapter.class")); err == nil {
 		return dir, nil
 	}
+	pruneCache(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -1011,7 +1012,6 @@ func (s *scanRun) txFiles(w *txw) {
 		w.exec(`INSERT INTO files VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT (scan_id, path) DO UPDATE
 		      SET content_hash=excluded.content_hash, language=excluded.language, module=excluded.module, mtime=excluded.mtime, size=excluded.size`,
 			id, f.Path, f.Hash, f.Lang, f.Module, f.Mtime, f.Size)
-		w.exec("INSERT OR IGNORE INTO modules VALUES (?,?,?,?)", id, f.Module, f.Module, "")
 		w.exec("INSERT INTO present VALUES (?)", f.Path)
 		if analyzed(f.Lang) && !s.sel.emit[f.Path] {
 			w.exec("INSERT INTO keep VALUES (?)", f.Path)
@@ -1151,17 +1151,24 @@ func declarationsChanged(db *sql.DB, base int64, files []string, ir []irLine) (b
 			now[l.File][l.ID] = true
 		}
 	}
-	for _, f := range files {
-		n, gone := 0, false
-		var id string
-		if err := queryAll(db, "SELECT id FROM symbols WHERE scan_id=? AND file=?", []any{base, f}, []any{&id}, func() { n, gone = n+1, gone || !now[f][id] }); err != nil {
+	// one read of the table per 500 files: symbols has no index on file, so asking per file read it once for each
+	was, gone := map[string]int{}, false
+	for i := 0; i < len(files); i += 500 {
+		chunk := files[i:min(i+500, len(files))]
+		args := []any{base}
+		for _, f := range chunk {
+			args = append(args, f)
+		}
+		var f, id string
+		if err := queryAll(db, "SELECT file, id FROM symbols WHERE scan_id=? AND file IN (?"+strings.Repeat(",?", len(chunk)-1)+")", args, []any{&f, &id},
+			func() { was[f], gone = was[f]+1, gone || !now[f][id] }); err != nil {
 			return false, err
 		}
-		if gone || n != len(now[f]) {
-			return true, nil
-		}
 	}
-	return false, nil
+	for _, f := range files {
+		gone = gone || was[f] != len(now[f])
+	}
+	return gone, nil
 }
 
 // scanVersion identifies what produced a scan: the adapters, the Java classpath, and which toolchains were available.

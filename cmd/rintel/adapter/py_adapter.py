@@ -352,11 +352,17 @@ def cx_expr(n):
     return 0
 
 
+LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")  # a form feed does not end a line for ast, so not str.splitlines
+
+
 class Flow:
     """The body as a statement tree for the report's flowchart (k: s/if/loop/switch/try/block/return/throw/break/continue)."""
 
     def __init__(self, mod):
-        self.src, self.lines, self.cnt = mod.src, mod.src.split("\n"), 0
+        if not hasattr(mod, "lines"):  # split once per file, not once per function or per expression
+            mod.lines = mod.src.split("\n")
+            mod.raw = [l.encode() for l in LINE.findall(mod.src)]  # the lines as ast counts them, in the bytes its columns count
+        self.src, self.lines, self.raw, self.cnt = mod.src, mod.lines, mod.raw, 0
 
     @staticmethod
     def cut(s):
@@ -368,8 +374,11 @@ class Flow:
         return {k: v for k, v in o.items() if v != "" and v != []}
 
     def seg(self, n):
-        try:
-            return ast.get_source_segment(self.src, n) or ""
+        try:  # as ast.get_source_segment, which splits the whole source again on every call
+            ls, a, b = self.raw, n.lineno - 1, n.end_lineno - 1
+            if a == b:
+                return ls[a][n.col_offset:n.end_col_offset].decode()
+            return (ls[a][n.col_offset:] + b"".join(ls[a + 1:b]) + ls[b][:n.end_col_offset]).decode()
         except Exception:
             return ""
 
@@ -778,23 +787,21 @@ class Scan:
     def body(self, stmts, frm, cls, env):
         env = dict(env)
         local = set()
-        for st in stmts:
-            for n in ast.walk(st):
-                name = local_name(n, stmts)
-                if name:
-                    local.add(name)
-                self.ty.bind(n, env, cls)
+        nodes = [n for st in stmts for n in ast.walk(st)]  # walked once: the three passes below see the same nodes
+        for n in nodes:
+            name = local_name(n, stmts)
+            if name:
+                local.add(name)
+            self.ty.bind(n, env, cls)
         outer, self.ty.local = self.ty.local, local
         callee = set()
-        for st in stmts:
-            for n in ast.walk(st):
-                if isinstance(n, ast.Call):
-                    callee.add(id(n.func))
-                    self.refs.call(n, frm, cls, env, local)
-        for st in stmts:
-            for n in ast.walk(st):
-                if id(n) not in callee:
-                    self.refs.use_node(n, frm, cls, env, local)
+        for n in nodes:
+            if isinstance(n, ast.Call):
+                callee.add(id(n.func))
+                self.refs.call(n, frm, cls, env, local)
+        for n in nodes:
+            if id(n) not in callee:
+                self.refs.use_node(n, frm, cls, env, local)
         self.ty.local = outer
 
 
