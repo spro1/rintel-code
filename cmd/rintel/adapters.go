@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -73,6 +74,21 @@ func cacheDir(name string) (string, error) {
 	return filepath.Join(cache, "rintel", name), nil
 }
 
+var cacheName = regexp.MustCompile(`^([a-z]+)-[0-9a-f]{12}$`)
+
+// pruneCache removes what earlier versions of the adapter that is about to be unpacked into dir left beside it: every
+// release has its own directory, and nothing else ever deleted one. Only directories named like dir (kind-hash) go.
+// shortcut: an older rintel still in use on this machine unpacks its adapter again on its next scan.
+func pruneCache(dir string) {
+	m := cacheName.FindStringSubmatch(filepath.Base(dir))
+	entries, _ := os.ReadDir(filepath.Dir(dir))
+	for _, e := range entries {
+		if o := cacheName.FindStringSubmatch(e.Name()); m != nil && o != nil && o[1] == m[1] && e.Name() != m[0] && e.IsDir() {
+			os.RemoveAll(filepath.Join(filepath.Dir(dir), e.Name()))
+		}
+	}
+}
+
 // tsAdapterDir unpacks the adapter and the bundled compiler once per version.
 func tsAdapterDir() (string, error) {
 	dir, err := cacheDir("ts-" + hashOf(append(append([]byte{}, tsAdapterSrc...), tsCompilerArchive...))[:12])
@@ -82,6 +98,7 @@ func tsAdapterDir() (string, error) {
 	if fileExists(filepath.Join(dir, ".ready")) {
 		return dir, nil
 	}
+	pruneCache(dir)
 	if err := unpackArchive(tsCompilerArchive, dir); err != nil {
 		return "", err
 	}
@@ -104,6 +121,7 @@ func treeAdapterDir() (string, error) {
 	if fileExists(filepath.Join(dir, ".ready")) {
 		return dir, nil
 	}
+	pruneCache(dir)
 	archive, _ := treeAdapterFS.ReadFile("adapter/tree-sitter-0.27.2.tar.gz")
 	if err := unpackArchive(archive, dir); err != nil {
 		return "", err
@@ -184,6 +202,7 @@ func pyAdapterFile() (string, error) {
 	if fileExists(file) {
 		return file, nil
 	}
+	pruneCache(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}

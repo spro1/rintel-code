@@ -56,6 +56,7 @@ func (q *Q) loadGraphNodes(g *graph) error {
 		return err
 	}
 	defer rows.Close()
+	kinds := map[string][2]bool{} // test, generated: asked once per file, not once per symbol
 	for rows.Next() {
 		n := &gnode{}
 		var attrs string
@@ -66,7 +67,12 @@ func (q *Q) loadGraphNodes(g *graph) error {
 		json.Unmarshal([]byte(attrs), &a)
 		n.kind, n.synthetic, n.role, n.abstract, n.public = a.Kind, a.Synthetic, roleOf(a.Annotations), contains(a.Modifiers, "abstract"), contains(a.Modifiers, "public")
 		n.cc, n.annotated = a.M.CC, calledAnnotated(a.Annotations)
-		n.test, n.gen = testPath.MatchString(n.file), generatedPath.MatchString(n.file)
+		k, ok := kinds[n.file]
+		if !ok {
+			k = [2]bool{testPath.MatchString(n.file), generatedPath.MatchString(n.file)}
+			kinds[n.file] = k
+		}
+		n.test, n.gen = k[0], k[1]
 		g.nodes[n.id] = n
 		g.order = append(g.order, n)
 	}

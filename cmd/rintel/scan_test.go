@@ -1636,7 +1636,8 @@ func TestImpactOddNames(t *testing.T) {
 	gitRepo(t, dir)
 	writeFiles(t, dir, map[string]string{"sp ace/a b.go": src(11), "ta\tb.go": src(21), `q"x.go`: src(30)})
 	r, err := (&Q{root: dir, db: mustScan(t, dir, false)}).Impact("HEAD", 1)
-	if err != nil || strings.Join(r.ChangedFiles, "|") != "q\"x.go|sp ace/a b.go|ta\tb.go" || len(r.Changed) < 2 { // the index itself does not keep a tab in a file name
+	if err != nil || strings.Join(r.ChangedFiles, "|") != "q\"x.go|sp ace/a b.go|ta\tb.go" || len(r.Changed) != 2 ||
+		strings.Join(r.NotAnalyzed, "|") != "ta\tb.go" { // a name with a control character is never indexed: said, not passed over
 		t.Fatalf("files %q, changed %+v, err %v", r.ChangedFiles, r.Changed, err)
 	}
 }
@@ -1712,5 +1713,58 @@ func TestNeighborsEdgeLimit(t *testing.T) {
 		if err != nil || len(r.Edges) != 1 || r.Truncated != want || r.NextCursor != "" {
 			t.Errorf("depth %d: %d edges, truncated %v, cursor %q, err %v", depth, len(r.Edges), r.Truncated, r.NextCursor, err)
 		}
+	}
+}
+
+func TestPruneCache(t *testing.T) {
+	cache := t.TempDir()
+	for _, d := range []string{"tree-000000000001", "tree-000000000002", "ts-000000000001", "tree-notahash", "kept"} {
+		writeFiles(t, cache, map[string]string{d + "/f": "x"})
+	}
+	writeFiles(t, cache, map[string]string{"tree-00000000000f": "a file, not a directory", "jarindex.json": "{}"})
+	pruneCache(filepath.Join(cache, "tree-000000000002"))
+	pruneCache(filepath.Join(cache, "elsewhere")) // not a name of ours: nothing is touched
+	entries, _ := os.ReadDir(cache)
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if got := strings.Join(left, " "); got != "jarindex.json kept tree-000000000002 tree-00000000000f tree-notahash ts-000000000001" {
+		t.Errorf("left in the cache: %s", got)
+	}
+}
+
+func TestDeclarationsChanged(t *testing.T) {
+	db, err := openDB(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, s := range [][2]string{{"a#1", "a.go"}, {"a#2", "a.go"}, {"b#1", "b.go"}, {"c#1", "c.go"}} {
+		db.Exec(`INSERT INTO symbols (scan_id, id, file) VALUES (1, ?, ?)`, s[0], s[1])
+	}
+	sym := func(id, file string) irLine { return irLine{Kind: "symbol", ID: id, File: file} }
+	same := []irLine{sym("a#1", "a.go"), sym("a#2", "a.go"), sym("b#1", "b.go")}
+	for name, c := range map[string]struct {
+		ir   []irLine
+		want bool
+	}{"same": {same, false}, "added": {append(same[:3:3], sym("b#2", "b.go")), true}, "removed": {same[1:], true},
+		"renamed": {[]irLine{sym("a#1", "a.go"), sym("a#3", "a.go"), sym("b#1", "b.go")}, true}} {
+		if got, err := declarationsChanged(db, 1, []string{"a.go", "b.go"}, c.ir); err != nil || got != c.want {
+			t.Errorf("%s: %v, %v", name, got, err)
+		}
+	}
+}
+
+// git quotes a name with a quote or a non-ASCII character in its plain listing; the files are tracked all the same.
+func TestRepoFilesOddNames(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("these characters cannot be in a file name")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{`q"x.txt`: "x", "한글.txt": "x", "plain.txt": "x"})
+	gitRepo(t, dir)
+	if got := strings.Join(repoFiles(dir), "|"); got != "plain.txt|q\"x.txt|한글.txt" {
+		t.Errorf("tracked files: %s", got)
 	}
 }

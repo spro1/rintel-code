@@ -39,9 +39,9 @@ type DepCheck struct {
 // repoFiles lists the files git tracks (an ignored .env is not a leak), or every file when this is not a git repository.
 func repoFiles(root string) []string {
 	var all []string
-	if s := gitOut(root, "ls-files"); s != "" {
-		for _, rel := range strings.Split(s, "\n") {
-			if rel == printable(rel) && !strings.HasPrefix(rel, "\"") { // git quotes names with unusual bytes
+	if s := gitOut(root, "ls-files", "-z"); s != "" { // -z: names as they are, never quoted
+		for _, rel := range strings.Split(s, "\x00") {
+			if rel != "" && rel == printable(rel) {
 				all = append(all, rel)
 			}
 		}
